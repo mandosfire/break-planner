@@ -14,7 +14,7 @@ import uuid
 from zoneinfo import ZoneInfo
 from roster import (
     FLOOR_DATE, _excel_shared_strings, _excel_sheet_paths, _excel_rows,
-    _spreadsheet, _worksheet, normalize_name, read_excel_date,
+    _spreadsheet, _worksheet, _read_active_snapshot, normalize_name, read_excel_date,
 )
 
 WB70_PUS = ('HLC', 'Agent', 'AZ', 'Oncall', 'KU')
@@ -67,6 +67,80 @@ def _time_or_duration(raw):
     return f'{mins // 60:02d}:{mins % 60:02d}', ''
 
 
+def _parse_assignment_table(archive, paths, strings):
+    """Read the newer WB70 export: 'Tüm Atamalar' / per-PU 'Atamalar'.
+
+    The new workbook has its dates in row 1, not the legacy row 4, and
+    its individual-PU files have generic 'Yatay Plan' sheet names. The
+    structured assignment table includes the full year and exact shift.
+    """
+    sheet_name = 'Tüm Atamalar' if 'Tüm Atamalar' in paths else 'Atamalar'
+    matrix = _excel_rows(archive, paths[sheet_name], strings)
+    header = matrix.get(1, {})
+    required = {'A': 'Moderatör', 'C': 'PU', 'D': 'WB Vardiya Tarihi', 'E': 'Vardiya', 'G': 'Başlangıç'}
+    for column, expected in required.items():
+        if str(header.get(column, '')).strip() != expected:
+            raise ValueError(f"Unexpected {sheet_name} header in column {column}; expected {expected!r}.")
+
+    entries = []
+    dates = set()
+    pus = set()
+    for row_num in range(2, max(matrix, default=1) + 1):
+        cells = matrix.get(row_num, {})
+        name = str(cells.get('A', '') or '').strip()
+        if not name:
+            continue
+        pu = str(cells.get('C', '') or '').strip()
+        if pu == 'OnCall':
+            pu = 'Oncall'
+        if pu not in WB70_PUS:
+            raise ValueError(f"{sheet_name} row {row_num}: unrecognized PU {pu!r} for {name}.")
+        day = read_excel_date(cells.get('D'))
+        if not day or day < FLOOR_DATE:
+            raise ValueError(f"{sheet_name} row {row_num}: invalid shift date for {name}.")
+        shift = str(cells.get('E', '') or '').strip().capitalize()
+        if shift not in ('Morning', 'Mid', 'Night'):
+            raise ValueError(f"{sheet_name} row {row_num}: invalid shift {shift!r} for {name}.")
+        try:
+            fixed, _ = _time_or_duration(cells.get('G', ''))
+        except ValueError as exc:
+            raise ValueError(f"{sheet_name} row {row_num} {name}: {exc}") from exc
+        raw_duration = str(cells.get('J', '') or '').strip()
+        duration = ''
+        if raw_duration:
+            try:
+                minutes = int(float(raw_duration.replace(',', '.')))
+            except ValueError as exc:
+                raise ValueError(f"{sheet_name} row {row_num}: WB70 duration must be a number: {raw_duration!r}.") from exc
+            if minutes < 5 or minutes % 5 or minutes > 150:
+                raise ValueError(f"{sheet_name} row {row_num}: invalid WB70 duration {minutes} for {name}.")
+            if minutes != 70:
+                duration = str(minutes)
+        dates.add(day)
+        pus.add(pu)
+        entries.append({'date': day.isoformat(), 'pu': pu, 'shift': shift,
+                        'name': name, 'fixed_start': fixed, 'duration': duration})
+    if not entries:
+        raise ValueError(f'No WB70 assignments found in {sheet_name}.')
+
+    # Full weekly upload: include every date in the Monday–Sunday week even
+    # when a PU has no assignments that day, so publishing clears old entries.
+    earliest, latest = min(dates), max(dates)
+    week_start = earliest - timedelta(days=earliest.weekday())
+    week_end = latest + timedelta(days=6 - latest.weekday())
+    coverage = set()
+    day = week_start
+    while day <= week_end:
+        for pu in pus:
+            coverage.add((day.isoformat(), pu))
+        day += timedelta(days=1)
+    report = [{'PU': pu,
+               'Days': len({day for day, covered_pu in coverage if covered_pu == pu}),
+               'WB70 entries': sum(e['pu'] == pu for e in entries)}
+              for pu in WB70_PUS if pu in pus]
+    return entries, coverage, report
+
+
 def parse_wb70_workbook(content):
     """Return (entries, date/PU coverage, report) from uploaded Excel workbook."""
     try:
@@ -79,40 +153,43 @@ def parse_wb70_workbook(content):
     with archive:
         strings = _excel_shared_strings(archive)
         paths = _excel_sheet_paths(archive)
-        known = [p for p in SHEET_PUS if p in paths]
-        if not known:
-            raise ValueError('No WB70 worksheets found (expected HLC, Agent, AZ, Oncall or KU).')
-        for pu in known:
-            matrix = _excel_rows(archive, paths[pu], strings)
-            dates = []
-            for col, value in matrix.get(4, {}).items():
-                day = read_excel_date(value)
-                if day and day >= FLOOR_DATE:
-                    dates.append((_colnum(col), day.isoformat()))
-            if not dates:
-                report.append({'PU':pu,'Days':0,'WB70 entries':0})
-                continue
-            before = len(entries)
-            for col, day in dates:
-                coverage.add((day, pu))
-                date_col, name_col, value_col = _colname(col), _colname(col+1), _colname(col+2)
-                section = ''
-                for line in range(5, max(matrix, default=5) + 1):
-                    cells = matrix.get(line, {})
-                    shift = str(cells.get(date_col, '')).strip().casefold()
-                    if shift in ('morning', 'mid', 'night'):
-                        section = shift.capitalize()
-                    name = str(cells.get(name_col, '')).strip()
-                    if not name:
-                        continue
-                    if not section:
-                        raise ValueError(f'{pu} {day}: moderator {name} is outside a Morning/Mid/Night section.')
-                    try:
-                        fixed, duration = _time_or_duration(cells.get(value_col, ''))
-                    except ValueError as exc:
-                        raise ValueError(f'{pu} {day} {name}: {exc}') from exc
-                    entries.append({'date':day,'pu':pu,'shift':section,'name':name,'fixed_start':fixed,'duration':duration})
-            report.append({'PU':pu,'Days':len(dates),'WB70 entries':len(entries)-before})
+        if 'Tüm Atamalar' in paths or 'Atamalar' in paths:
+            entries, coverage, report = _parse_assignment_table(archive, paths, strings)
+        else:
+            known = [p for p in SHEET_PUS if p in paths]
+            if not known:
+                raise ValueError('No WB70 worksheets found (expected HLC, Agent, AZ, Oncall or KU).')
+            for pu in known:
+                matrix = _excel_rows(archive, paths[pu], strings)
+                dates = []
+                for col, value in matrix.get(4, {}).items():
+                    day = read_excel_date(value)
+                    if day and day >= FLOOR_DATE:
+                        dates.append((_colnum(col), day.isoformat()))
+                if not dates:
+                    report.append({'PU':pu,'Days':0,'WB70 entries':0})
+                    continue
+                before = len(entries)
+                for col, day in dates:
+                    coverage.add((day, pu))
+                    date_col, name_col, value_col = _colname(col), _colname(col+1), _colname(col+2)
+                    section = ''
+                    for line in range(5, max(matrix, default=5) + 1):
+                        cells = matrix.get(line, {})
+                        shift = str(cells.get(date_col, '')).strip().casefold()
+                        if shift in ('morning', 'mid', 'night'):
+                            section = shift.capitalize()
+                        name = str(cells.get(name_col, '')).strip()
+                        if not name:
+                            continue
+                        if not section:
+                            raise ValueError(f'{pu} {day}: moderator {name} is outside a Morning/Mid/Night section.')
+                        try:
+                            fixed, duration = _time_or_duration(cells.get(value_col, ''))
+                        except ValueError as exc:
+                            raise ValueError(f'{pu} {day} {name}: {exc}') from exc
+                        entries.append({'date':day,'pu':pu,'shift':section,'name':name,'fixed_start':fixed,'duration':duration})
+                report.append({'PU':pu,'Days':len(dates),'WB70 entries':len(entries)-before})
     seen = set()
     for e in entries:
         key = (e['date'], e['pu'], e['shift'], normalize_name(e['name']))
@@ -135,24 +212,11 @@ def _versions(book):
 
 
 def load_wb70_plan():
-    book = _spreadsheet()
-    active = _active(book)
-    if not active:
-        return [], {'snapshot_id':'','record_count':0}
-    version = next((v for v in reversed(_versions(book)) if str(v.get('snapshot_id')) == active), None)
-    if version is None:
-        raise RuntimeError(f'WB70 snapshot {active} not found in WB70Versions.')
-    lo, hi = int(version['start_row']), int(version['end_row'])
-    vals = _worksheet(book, 'WB70Plan', WB70_HEADERS).get(f'A{lo}:G{hi}')
-    out = []
-    for row in vals:
-        padded = row + [''] * (len(WB70_HEADERS)-len(row))
-        item = dict(zip(WB70_HEADERS, padded))
-        if item['snapshot_id'] == active:
-            out.append({h: str(item[h]) for h in WB70_HEADERS if h != 'snapshot_id'})
-    if len(out) != int(version['record_count']):
-        raise RuntimeError('Incomplete WB70 snapshot; previous published version remains in history.')
-    return out, dict(version)
+    """Read active weekly WB70 assignment snapshot using two API reads."""
+    return _read_active_snapshot(
+        _spreadsheet(), 'WB70Control', WB70_CONTROL_HEADERS,
+        'WB70Versions', WB70_VERSION_HEADERS, 'WB70Plan', WB70_HEADERS,
+    )
 
 
 def publish_wb70_plan(uploaded_entries, coverage, uploader, expected_snapshot=None):
