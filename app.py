@@ -319,27 +319,51 @@ page=st.sidebar.radio("Workspace",["Break Planner","Shift Schedule Management","
 st.sidebar.caption("Roster-driven · Break plans are never uploaded to the site")
 
 
-@st.cache_data(ttl=25,show_spinner=False)
+@st.cache_data(ttl=300,show_spinner=False)
 def cached_roster():
     return load_roster()
 
-@st.cache_data(ttl=45,show_spinner=False)
+@st.cache_data(ttl=300,show_spinner=False)
 def cached_wb70():
     return load_wb70_plan()
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_roster_versions():
+    return list_roster_versions()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_wb70_versions():
+    return list_wb70_versions()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_connection_check():
+    return connection_check()
+
+
 def load_remote_or_error():
     try:
-        return cached_roster()
+        result = cached_roster()
+        st.session_state["roster_load_failed"] = False
+        return result
     except Exception as exc:
-        st.error(f"Shared roster is unavailable: {exc}")
-        st.info("Configure the existing private Google Sheets connection in Storage & Help. Generated break schedules are not saved in Google Sheets.")
+        st.session_state["roster_load_failed"] = True
+        if "429" in str(exc) or "quota" in str(exc).lower():
+            st.error("Google Sheets okuma kotası geçici olarak doldu (429). Yaklaşık 1 dakika bekleyip sayfayı bir kez yenileyin. Roster verileri silinmedi.")
+        else:
+            st.error(f"Shared roster is unavailable: {exc}")
+            st.info("Check the existing private Google Sheets connection in Storage & Help. Generated break schedules are not saved in Google Sheets.")
         return [], {"snapshot_id":"","record_count":0}
 
 
 def purge_caches():
     cached_roster.clear()
     cached_wb70.clear()
+    cached_roster_versions.clear()
+    cached_wb70_versions.clear()
+    cached_connection_check.clear()
 
 
 def apply_draft_subset(all_rows,original_subset,edited):
@@ -450,7 +474,7 @@ def schedule_management():
     current,meta=load_remote_or_error()
     if current:
         st.success(f"Shared roster: {len(current):,} assignments · snapshot {str(meta.get('snapshot_id',''))[:12]} · last published {meta.get('created_at','—')}")
-    else:
+    elif not st.session_state.get("roster_load_failed", False):
         st.info("No shared roster is published yet. Upload a workbook, review it, then publish.")
     st.divider()
     st.markdown("### Upload revised operation shift schedule")
@@ -514,7 +538,7 @@ def schedule_management():
         with st.expander("Roster revision history / restore",expanded=False):
             st.caption("The app never deletes previously published roster snapshots. Restoring a snapshot changes which roster is active; it does NOT restore or save break plans.")
             try:
-                versions=list_roster_versions()
+                versions=cached_roster_versions()
                 if versions:
                     st.dataframe(pd.DataFrame(versions).tail(20),width="stretch",hide_index=True)
                     choices=[str(v["snapshot_id"]) for v in reversed(versions)]
@@ -533,7 +557,10 @@ def weekly_wb70_management():
     try:
         current, meta = cached_wb70()
     except Exception as exc:
-        st.error(f"Cannot load shared WB70 assignments: {exc}")
+        if "429" in str(exc) or "quota" in str(exc).lower():
+            st.error("Google Sheets okuma kotası geçici olarak doldu (429). Yaklaşık 1 dakika bekleyip sayfayı bir kez yenileyin.")
+        else:
+            st.error(f"Cannot load shared WB70 assignments: {exc}")
         return
     if current:
         st.success(f"Active WB70 plan: {len(current)} assignments · version {str(meta.get('snapshot_id',''))[:12]}")
@@ -578,7 +605,7 @@ def weekly_wb70_management():
             st.error(f"WB70 upload error: {exc}")
     with st.expander("WB70 publication history / restore", expanded=False):
         try:
-            revisions = list_wb70_versions()
+            revisions = cached_wb70_versions()
             if revisions:
                 st.dataframe(pd.DataFrame(revisions).tail(20), width="stretch", hide_index=True)
                 ids = [str(v['snapshot_id']) for v in reversed(revisions)]
@@ -1073,7 +1100,8 @@ def break_planner():
     st.caption("Choose Date + PU + Shift. Moderator names come from the latest published shift schedule; no manual list entry required.")
     roster,meta=load_remote_or_error()
     if not roster:
-        st.warning("Upload and publish a roster on the Shift Schedule Management page first.")
+        if not st.session_state.get("roster_load_failed", False):
+            st.warning("Upload and publish a roster on the Shift Schedule Management page first.")
         return
     dates=date_options(roster)
     if not dates:
@@ -1123,8 +1151,11 @@ def break_planner():
     try:
         weekly_wb70, wb70_meta = cached_wb70()
     except Exception as exc:
-        st.error(f"Cannot load the published weekly WB70 plan: {exc}")
-        st.info("Refresh or check the shared Google Sheets connection before generating a plan. WB70 assignments must not be silently omitted.")
+        if "429" in str(exc) or "quota" in str(exc).lower():
+            st.error("Google Sheets okuma kotası geçici olarak doldu (429). Yaklaşık 1 dakika bekleyip sayfayı bir kez yenileyin.")
+        else:
+            st.error(f"Cannot load the published weekly WB70 plan: {exc}")
+            st.info("Refresh or check the shared Google Sheets connection before generating a plan. WB70 assignments must not be silently omitted.")
         return
     choices = []
     for r in sorted(rows, key=lambda x: x["name"].casefold()):
@@ -1211,7 +1242,7 @@ def storage_help():
     st.title("Storage & Setup")
     st.markdown("**Only the shared shift roster and published weekly WB70 assignments are stored centrally.** Ticket/WB70 per-plan overrides, break plans and images are never stored.")
     try:
-        title=connection_check()
+        title=cached_connection_check()
         st.success(f"Connected to private Google Sheet: {title}")
     except Exception as exc:
         st.error(f"Google Sheets not connected: {exc}")
