@@ -5,6 +5,9 @@ No generated break plans are saved to this backend.
 from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
+import random as _random
+import time as _time
 from zoneinfo import ZoneInfo
 from io import BytesIO
 from pathlib import Path
@@ -310,13 +313,114 @@ def _secret_info():
     return Credentials.from_service_account_info(raw, scopes=["https://www.googleapis.com/auth/spreadsheets"])
 
 
+@lru_cache(maxsize=4)
+def _cached_spreadsheet(identifier):
+    """Open once per server process; opening by key also fetches sheet metadata."""
+    import gspread
+    return gspread.authorize(_secret_info()).open_by_key(identifier)
+
+
 def _spreadsheet():
     import streamlit as st
-    import gspread
     identifier = str(st.secrets.get("break_planner", {}).get("spreadsheet_id", "")).strip() or os.environ.get("BREAK_PLANNER_SPREADSHEET_ID", "")
     if not identifier:
         raise RuntimeError("Missing [break_planner] spreadsheet_id in Secrets.")
-    return gspread.authorize(_secret_info()).open_by_key(identifier)
+    return _cached_spreadsheet(identifier)
+
+
+def _read_with_backoff(action):
+    """Retry ONLY a quota error; never multiply permissions/configuration errors."""
+    for attempt in range(3):
+        try:
+            return action()
+        except Exception as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            message = str(exc).lower()
+            quota = code == 429 or "quota exceeded" in message or "[429]" in message
+            if not quota:
+                raise
+            if attempt == 2:
+                raise RuntimeError(
+                    "Google Sheets read quota (429) is temporarily exhausted. "
+                    "Wait about a minute and refresh once. The planner now caches "
+                    "roster and WB70 data to reduce requests."
+                ) from exc
+            _time.sleep(2.0 * (2 ** attempt) + _random.uniform(0, 0.4))
+
+
+def _column_name(n):
+    out = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def _missing_sheet_error(exc):
+    # A missing sheet can occur during first-time setup; do not treat a 429 or
+    # a permission error as a reason to create tabs.
+    message = str(exc).lower()
+    return "unable to parse range" in message or "no grid with id" in message
+
+
+def _read_active_snapshot(book, control_title, control_headers,
+                          versions_title, versions_headers,
+                          data_title, data_headers):
+    """Two API value-read requests for a complete active versioned snapshot.
+
+    A batch request retrieves the control pointer, version history and data
+    header together. Only the active row range is fetched in the second call.
+    This avoids repeated worksheet metadata and header requests on reruns.
+    """
+    specs = [(control_title, control_headers, 2),
+             (versions_title, versions_headers, None),
+             (data_title, data_headers, 1)]
+    ranges = [f"'{title}'!A1:{_column_name(len(headers))}{end or ''}"
+              for title, headers, end in specs]
+
+    def read_meta():
+        return _read_with_backoff(lambda: book.values_batch_get(ranges)).get("valueRanges", [])
+
+    try:
+        sections = read_meta()
+    except Exception as exc:
+        if not _missing_sheet_error(exc):
+            raise
+        # Preserve existing first-use setup behavior, but never do it on the
+        # normal read path when these tabs already exist.
+        for title, headers, _ in specs:
+            _worksheet(book, title, headers)
+        sections = read_meta()
+    if len(sections) != 3:
+        raise RuntimeError("Google Sheets returned an incomplete snapshot metadata batch.")
+    data = [part.get("values", []) for part in sections]
+    for (title, headers, _), values in zip(specs, data):
+        if not values or values[0][:len(headers)] != headers:
+            raise RuntimeError(f"Worksheet '{title}' has unexpected columns. Expected {headers}.")
+
+    control_rows, version_rows, _ = data
+    active = str(control_rows[1][0]).strip() if len(control_rows) > 1 and control_rows[1] else ""
+    if not active:
+        return [], {"snapshot_id": "", "record_count": 0}
+    versions = [dict(zip(versions_headers, row + [""] * (len(versions_headers) - len(row))))
+                for row in version_rows[1:]]
+    version = next((v for v in reversed(versions) if str(v.get("snapshot_id")) == active), None)
+    if version is None:
+        raise RuntimeError(f"Active snapshot {active} not found in {versions_title}.")
+    lo, hi = int(version["start_row"]), int(version["end_row"])
+    if lo < 2 or hi < lo:
+        raise RuntimeError(f"Invalid active snapshot row range in {versions_title}.")
+    wanted_range = f"'{data_title}'!A{lo}:{_column_name(len(data_headers))}{hi}"
+    result = _read_with_backoff(lambda: book.values_get(wanted_range))
+    records = []
+    for cells in result.get("values", []):
+        padded = cells + [""] * (len(data_headers) - len(cells))
+        item = dict(zip(data_headers, padded))
+        if str(item.get("snapshot_id")) == active:
+            records.append({key: str(item.get(key, "")) for key in data_headers if key != "snapshot_id"})
+    if len(records) != int(version["record_count"]):
+        raise RuntimeError(f"Incomplete active {data_title} snapshot: expected {version['record_count']}, got {len(records)}.")
+    return records, dict(version)
 
 
 def _worksheet(book, title, headers):
@@ -352,27 +456,11 @@ def active_snapshot_id(book):
 
 
 def load_roster():
-    """Load only active snapshot range; old revisions stay recoverable."""
-    book=_spreadsheet()
-    active=active_snapshot_id(book)
-    if not active:
-        return [], {"snapshot_id":"","record_count":0}
-    versions=_load_versions(book)
-    version=next((r for r in reversed(versions) if str(r.get("snapshot_id"))==active),None)
-    if version is None:
-        raise RuntimeError(f"Active roster version {active} is missing from RosterVersions.")
-    lo,hi=int(version["start_row"]),int(version["end_row"])
-    sheet=_worksheet(book,"Roster",ROSTER_HEADERS)
-    values=sheet.get(f"A{lo}:K{hi}")
-    records=[]
-    for cells in values:
-        padded=cells+[""]*(len(ROSTER_HEADERS)-len(cells))
-        record=dict(zip(ROSTER_HEADERS,padded))
-        if record.get("snapshot_id")==active:
-            records.append({k:record.get(k, "") for k in ROSTER_HEADERS if k!="snapshot_id"})
-    if len(records)!=int(version["record_count"]):
-        raise RuntimeError("Incomplete roster snapshot in Google Sheets. Previous active snapshot remains available in RosterVersions.")
-    return records, dict(version)
+    """Read only active version; one batched metadata call + one row-range call."""
+    return _read_active_snapshot(
+        _spreadsheet(), "RosterControl", CONTROL_HEADERS,
+        "RosterVersions", VERSIONS_HEADERS, "Roster", ROSTER_HEADERS,
+    )
 
 
 def publish_roster(rows, uploader, description="", expected_snapshot=None):
