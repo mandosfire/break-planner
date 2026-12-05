@@ -37,7 +37,8 @@ from optimizer import (
     optimize_pattern_selection, pattern_vectors,
 )
 from exports import (
-    generate_timetable_png, generate_heatmap_png, generate_csv,
+    generate_timetable_png, generate_heatmap_png,
+    generate_dark_timetable_png, generate_dark_heatmap_png, generate_csv,
     generate_wfm_shift_record_csv, name_for,
 )
 from exclusions import is_excluded_moderator
@@ -1040,17 +1041,43 @@ def display_generated(payload):
                 except Exception as exc:
                     cache[export_kind + "_error"]=str(exc)
     st.markdown("#### Full Power Unit timetable")
-    if cache.get("timetable"):
-        st.image(cache["timetable"],width="stretch")
-        st.download_button("Download full PU timetable PNG",data=cache["timetable"],file_name=name_for("Timetable",payload),mime="image/png",type="primary")
+    timetable_theme = st.radio("Timetable theme", ["Light", "Dark"], horizontal=True,
+                               key="timetable_export_theme_v1148")
+    timetable_key = "timetable" if timetable_theme == "Light" else "timetable_dark"
+    if timetable_key not in cache and timetable_key + "_error" not in cache:
+        with st.spinner(f"Rendering {timetable_theme.lower()} timetable PNG..."):
+            try:
+                cache[timetable_key] = (generate_dark_timetable_png(payload) if timetable_theme == "Dark"
+                                        else generate_timetable_png(payload))
+            except Exception as exc:
+                cache[timetable_key + "_error"] = str(exc)
+    if cache.get(timetable_key):
+        st.image(cache[timetable_key], width="stretch")
+        st.download_button(f"Download full PU timetable PNG ({timetable_theme})",
+                           data=cache[timetable_key],
+                           file_name=name_for("Timetable_Dark" if timetable_theme == "Dark" else "Timetable",payload),
+                           mime="image/png",type="primary")
     else:
-        st.error(f"Timetable PNG could not be rendered: {cache.get('timetable_error', 'Unknown error')}")
+        st.error(f"Timetable PNG could not be rendered: {cache.get(timetable_key + '_error', 'Unknown error')}")
     st.markdown("#### Concurrent-break heatmap")
-    if cache.get("heatmap"):
-        st.image(cache["heatmap"],width="stretch")
-        st.download_button("Download 5-minute heatmap PNG",data=cache["heatmap"],file_name=name_for("Concurrent_Breaks",payload),mime="image/png")
+    heatmap_theme = st.radio("Heatmap theme", ["Light", "Dark"], horizontal=True,
+                             key="heatmap_export_theme_v1148")
+    heatmap_key = "heatmap" if heatmap_theme == "Light" else "heatmap_dark"
+    if heatmap_key not in cache and heatmap_key + "_error" not in cache:
+        with st.spinner(f"Rendering {heatmap_theme.lower()} heatmap PNG..."):
+            try:
+                cache[heatmap_key] = (generate_dark_heatmap_png(payload) if heatmap_theme == "Dark"
+                                      else generate_heatmap_png(payload))
+            except Exception as exc:
+                cache[heatmap_key + "_error"] = str(exc)
+    if cache.get(heatmap_key):
+        st.image(cache[heatmap_key],width="stretch")
+        st.download_button(f"Download 5-minute heatmap PNG ({heatmap_theme})",
+                           data=cache[heatmap_key],
+                           file_name=name_for("Concurrent_Breaks_Dark" if heatmap_theme == "Dark" else "Concurrent_Breaks",payload),
+                           mime="image/png")
     else:
-        st.error(f"Heatmap PNG could not be rendered: {cache.get('heatmap_error', 'Unknown error')}")
+        st.error(f"Heatmap PNG could not be rendered: {cache.get(heatmap_key + '_error', 'Unknown error')}")
     if cache.get("timetable_error") or cache.get("heatmap_error"):
         if st.button("Retry PNG rendering",key="retry_png_render"):
             st.session_state.pop("result_exports",None)
@@ -1095,9 +1122,90 @@ def display_generated(payload):
         st.caption("Night volume is treated as uniform. Morning/Mid overlap receives relative pressure 0.50 between 15:00–16:30.")
 
 
+
+def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manual_rows, allowed_codes):
+    """Validate a session-only addition without editing the published roster.
+
+    The moderator's actual shift code and email are mandatory so mixed Morning,
+    WFM and 12-column Lark Base exports remain accurate.
+    """
+    name = " ".join(str(name or "").split())
+    email = str(email or "").strip().lower()
+    code = canonical_shift(shift_code)
+    if not name or any(c in name for c in "\t\r\n"):
+        raise ValueError("Enter the moderator's full name without tabs or line breaks.")
+    if is_excluded_moderator({"Name": name, "Email": email}):
+        raise ValueError("This moderator is permanently excluded from break planning.")
+    if not EMAIL_PATTERN.fullmatch(email):
+        raise ValueError("Enter a valid moderator email; it is required for WFM/Lark Base exports.")
+    if code not in set(allowed_codes) or not parse_shift_code(code):
+        raise ValueError(f"Select a shift code supported by this shift group: {', '.join(sorted(allowed_codes))}.")
+    existing = list(existing_rows) + list(manual_rows)
+    if any(normalize_name(r.get("name")) == normalize_name(name) for r in existing):
+        raise ValueError(f"{name} already appears in this shift. Use the existing row instead.")
+    if any(str(r.get("email", "")).strip().casefold() == email for r in existing):
+        raise ValueError(f"{email} already appears in this shift. Duplicate email is not allowed.")
+    return {"name": name, "email": email, "shift_code": code, "manual": True}
+
+
+def render_manual_plan_moderators(chosen_date, pu, code, allowed_codes, rows, weekly_wb70):
+    """Add/remove moderators in the current browser session; do not publish roster."""
+    plan_key = (chosen_date, pu, code)
+    additions = st.session_state.setdefault("manual_plan_moderators_v1148", {})
+    manual = additions.setdefault(plan_key, [])
+    st.markdown("#### Manually add a moderator to this plan")
+    st.caption("Session-only: does not modify the published roster or shift schedule. "
+               "Name, email and actual shift hours are needed for Lark Base / WFM exports.")
+    with st.form(f"manual_add_{chosen_date}_{pu}_{code}", clear_on_submit=True):
+        name_col, email_col, code_col = st.columns([1.4, 1.7, 1.0])
+        with name_col:
+            manual_name = st.text_input("Moderator full name", placeholder="Full name")
+        with email_col:
+            manual_email = st.text_input("Moderator email", placeholder="person@company.com")
+        with code_col:
+            manual_code = st.selectbox("Actual shift hours", sorted(allowed_codes),
+                                       format_func=lambda c: f"{c[:2]}:{c[2:4]}–{c[5:7]}:{c[7:]}" )
+        submitted = st.form_submit_button("Add moderator to this plan")
+    if submitted:
+        try:
+            added = validate_manual_plan_moderator(manual_name, manual_email, manual_code,
+                                                    rows, manual, allowed_codes)
+            manual.append(added)
+            st.session_state.pop("generated_payload", None)
+            st.session_state.pop("result_exports", None)
+            st.session_state["manual_add_revision_v1148"] = st.session_state.get("manual_add_revision_v1148", 0) + 1
+            st.success(f"{added['name']} added to this plan. Select WB70/Ticket settings below as needed.")
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
+    if manual:
+        st.caption("Added manually: " + ", ".join(f"{r['name']} ({r['shift_code']})" for r in manual))
+        remove_options = list(range(len(manual)))
+        rcol, bcol = st.columns([3, 1])
+        with rcol:
+            remove_index = st.selectbox("Remove a manual addition", remove_options,
+                                        format_func=lambda i: f"{manual[i]['name']} · {manual[i]['email']}",
+                                        key=f"manual_remove_select_{chosen_date}_{pu}_{code}")
+        with bcol:
+            st.write(" ")
+            if st.button("Remove from plan", key=f"manual_remove_{chosen_date}_{pu}_{code}"):
+                removed = manual.pop(remove_index)
+                st.session_state.pop("generated_payload", None)
+                st.session_state.pop("result_exports", None)
+                st.session_state["manual_add_revision_v1148"] = st.session_state.get("manual_add_revision_v1148", 0) + 1
+                st.success(f"{removed['name']} removed from this plan.")
+                st.rerun()
+    full_rows = list(rows)
+    for entry in manual:
+        full_rows.append({"date": chosen_date, "pu": pu, "name": entry["name"],
+                          "email": entry["email"], "shift_code": entry["shift_code"],
+                          "source_sheet": "Manual plan-only", "source_row": "", "record_id": ""})
+    return full_rows, len(manual)
+
+
 def break_planner():
     st.title("Generate breaks from the shared shift roster")
-    st.caption("Choose Date + PU + Shift. Moderator names come from the latest published shift schedule; no manual list entry required.")
+    st.caption("Choose Date + PU + Shift. The published roster is loaded automatically, and you can add a moderator temporarily for this plan.")
     roster,meta=load_remote_or_error()
     if not roster:
         if not st.session_state.get("roster_load_failed", False):
@@ -1157,6 +1265,9 @@ def break_planner():
             st.error(f"Cannot load the published weekly WB70 plan: {exc}")
             st.info("Refresh or check the shared Google Sheets connection before generating a plan. WB70 assignments must not be silently omitted.")
         return
+    # Allow extra moderators for this generated plan only, without changing the shared roster.
+    # The code selection is limited to the active group; each added person keeps their own hours.
+    rows, manual_count = render_manual_plan_moderators(chosen_date, pu, code, applicable_codes, rows, weekly_wb70)
     choices = []
     for r in sorted(rows, key=lambda x: x["name"].casefold()):
         shift_code = canonical_shift(r['shift_code'])
@@ -1172,11 +1283,12 @@ def break_planner():
             "Identity":person_identity(r),
         })
     st.markdown(f"### {len(choices)} moderators · {pu} · {shift_option_label(code)}")
+    if manual_count: st.caption(f"Includes {manual_count} manually added moderator(s) for this plan only.")
     if code=="0730-1630":
         details=", ".join(f"{shift_label(c)}: {raw_shift_counts[c]}" for c in MORNING_SHIFT_CODES if raw_shift_counts[c])
         st.caption(f"Morning group shift composition — {details}. All staff are optimized together, but each retains their actual shift hours.")
     st.caption("WB70 assignments and fixed times come from the published weekly workbook. Fixed WB70 times remain exact, but the break window and inside-time limits are mandatory for everyone. Per-plan overrides remain temporary.")
-    edited=st.data_editor(pd.DataFrame(choices),width="stretch",hide_index=True,disabled=["Name","Identity","ShiftCode","Shift"],num_rows="fixed",column_config={"Identity":None,"ShiftCode":None,"Include":st.column_config.CheckboxColumn("Include"),"WB70":st.column_config.CheckboxColumn("WB70?"),"Ticket Moderator":st.column_config.CheckboxColumn("Ticket?"),"Fixed WB70 Start":st.column_config.TextColumn("Fixed WB70 HH:MM"),"WB70 Duration (mins)":st.column_config.TextColumn("WB70 duration (optional)")},key=f"plan_edit_v4_{chosen_date}_{pu}_{code}_{meta.get('snapshot_id','')}_{wb70_meta.get('snapshot_id','')}")
+    edited=st.data_editor(pd.DataFrame(choices),width="stretch",hide_index=True,disabled=["Name","Identity","ShiftCode","Shift"],num_rows="fixed",column_config={"Identity":None,"ShiftCode":None,"Include":st.column_config.CheckboxColumn("Include"),"WB70":st.column_config.CheckboxColumn("WB70?"),"Ticket Moderator":st.column_config.CheckboxColumn("Ticket?"),"Fixed WB70 Start":st.column_config.TextColumn("Fixed WB70 HH:MM"),"WB70 Duration (mins)":st.column_config.TextColumn("WB70 duration (optional)")},key=f"plan_edit_v1148_{chosen_date}_{pu}_{code}_{meta.get('snapshot_id','')}_{wb70_meta.get('snapshot_id','')}_{hashlib.sha256(repr([(r['name'],r['email'],r['shift_code']) for r in rows]).encode()).hexdigest()[:10]}")
     defaults=shift_rule_defaults(chosen_date,code,pu)
     st.markdown("### Break rules")
     with st.expander("Shift-specific timing, durations and optimization rules",expanded=True):
