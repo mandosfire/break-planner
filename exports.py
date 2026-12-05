@@ -589,3 +589,52 @@ def generate_wfm_shift_record_csv(payload):
     writer.writerow(WFM_SHIFT_RECORD_HEADERS)
     writer.writerows(rows)
     return out.getvalue().encode("utf-8-sig")
+
+
+# Optional dark exports. The original V10 light designs and export functions
+# remain unchanged; this palette is applied only when explicitly selected.
+def _apply_dark_plotly_theme(fig, *, is_heatmap=False):
+    text = "#E7EDF7"
+    fig.update_layout(
+        paper_bgcolor="#0B1220",
+        plot_bgcolor="#131F31",
+        font=dict(family="Montserrat, sans-serif", color=text, size=12),
+        title=dict(font=dict(family="Montserrat, sans-serif", color="#F8FAFC")),
+        legend=dict(font=dict(color=text), bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(gridcolor="#34445B", linecolor="#64748B",
+                   tickfont=dict(color=text), title_font=dict(color=text)),
+        yaxis=dict(gridcolor="#34445B", linecolor="#64748B",
+                   tickfont=dict(color=text), title_font=dict(color=text)),
+    )
+    if is_heatmap:
+        # The heatmap already draws contrasting numerals onto each colored cell;
+        # preserve those per-cell colors instead of recoloring them blindly.
+        fig.update_traces(
+            colorbar=dict(tickfont=dict(color=text), title=dict(font=dict(color=text))),
+            selector=dict(type="heatmap"),
+        )
+    else:
+        # Full PU moderator names use explicit annotations in the left gutter.
+        for annotation in fig.layout.annotations:
+            annotation.font.color = text
+    return fig
+
+
+def generate_dark_timetable_png(payload):
+    df = _schedule_to_v10_dataframe(payload["schedule"])
+    fig, dynamic_height = create_timetable_figure(
+        df, payload["date"], payload["shift_label"], payload["pu"],
+        fmt(payload["shift_start_dt"]), fmt(payload["shift_end_dt"]),
+    )
+    return _render_png(_apply_dark_plotly_theme(fig), width=1800, height=dynamic_height)
+
+
+def generate_dark_heatmap_png(payload):
+    fig, dynamic_height = create_break_overlap_heatmap(
+        payload["schedule"], payload["earliest_dt"], payload["final_dt"],
+        schedule_date=payload["date"], shift_name=payload["shift_label"],
+        power_unit=payload["pu"],
+    )
+    if fig is None:
+        raise ValueError("No valid break window was found for the heatmap")
+    return _render_png(_apply_dark_plotly_theme(fig, is_heatmap=True), width=1800, height=dynamic_height)
