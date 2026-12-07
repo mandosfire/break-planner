@@ -1,0 +1,191 @@
+# Live Break Planner V12.0 — Headcount optimizer
+
+Builds on V11.4.9 (speed + wrong-shift guards) and V11.4.8 (manual add + Dark PNG).
+Exports are unchanged: Lark Base 12-column TSV, WFM planned shift record CSV, PNGs, CSV.
+
+## Goal (business owner, 7 Dec 2026)
+The queue has 5-minute latency and steady demand, and every moderator has the same AHT target.
+A short 5 minutes creates backlog that later over-delivery only burns down. So the planner now
+maximises **the number of moderators working the queue in every 5 minutes**:
+
+1. maximise the **lowest** working headcount over the shift (the worst 5 minutes);
+2. then reduce how many 5-minute slots sit at that lowest level (and the next two levels);
+3. then, only as a tie-break, follow the HLC 15:00–16:30 overlap placement.
+
+Working headcount = this shift's moderators on duty + **neighbouring shifts on the same PU** − breaks.
+
+## Business rules decided on 7 Dec 2026
+| Rule | V12 behaviour |
+|---|---|
+| Entitlements, Meal not first, Meal window, earliest/final window, inside limits, Long rule, WB70 first-half option | unchanged, hard |
+| **Minimum inside time** | **never below 45 min for anyone** (UI minimum is 45) |
+| Fixed WB70 | it is the **Team Meeting** time and never moves. If it does not fit, **only that person** is relaxed, as little as possible: Long rule → earliest/final window → inside limits (never below 45). Shown in the plan. |
+| Fixed WB70 that leaves < 45 min to a shift edge | cannot be planned; clear error naming the person (e.g. meeting 15:00–16:10 in a 07:30–16:30 shift) |
+| Non-fixed WB70 | individual break, placed like any other break |
+| HLC overlap (Morning last / Mid first break in 15:00–16:30) | preference: followed only when it costs no working moderator |
+| Max 4 on break / min 4 inside | not a separate rule; the objective already maximises the worst moment |
+| Ticket coverage | unchanged, hard |
+
+## Neighbouring shifts and the only new stored data
+On **Generate**, the app appends one row to a new Google Sheets tab **`BreakLoad`**:
+`date, pu, group, batch_id, generated_at, start, step, counts` — `counts` is the number of
+moderators on break per 5 minutes. **No names, emails or individual break times are stored.**
+When the next shift is planned, its planner subtracts these counts from the neighbouring shift's
+roster headcount. Shifts not yet planned are counted as fully working.
+
+## Engine
+`optimizer_v12.py`: each moderator's best five-break day is found **exactly** by a dynamic programme
+over break orders and 5-minute start times (all individual rules). Column generation + MILP choose
+the combination. When column generation converges the plan shows a **proven best possible** value
+("Best possible with these rules"); if the plan equals it, no better plan exists under the rules.
+The V11 engine is kept and selectable in Break rules ("V11 · legacy") for comparison/fallback.
+
+## Files
+| File | Status |
+|---|---|
+| `optimizer_v12.py` | **new** — V12 engine |
+| `planning_core.py` | **new** — shift defaults + `compute_breaks` moved out of `app.py` unchanged; V12 compute; neighbour context |
+| `app.py` | changed — uses planning_core, engine switch, new metrics, BreakLoad save/read, 45-min floor |
+| `roster.py` | changed — `BreakLoad` save/load |
+| `planning_guards.py` | changed — WB70 upload check uses V12 relaxation |
+| `optimizer.py` | V11 engine, unchanged except version |
+| `test_v12_engine.py` | **new**; other tests updated for the moved functions |
+
+## Deploy
+1. Upload **all files** to the GitHub repository root (new: `optimizer_v12.py`, `planning_core.py`). Reboot the app.
+2. Sidebar must show **V12.0**. "Deployment mismatch" means a file is missing or old.
+3. The service account needs edit access to the spreadsheet (already true); the `BreakLoad` tab is created on first Generate.
+
+## Benchmark — real week 7–13 Dec 2026 (98 plans, all PUs/shifts, generation order Morning → Mid → Night)
+Measured offline with the real roster and WB70 files; "worst moment" = lowest number of moderators
+working the queue in any 5 minutes of the shift, counting all shifts of the PU.
+
+| | V11 | V12 |
+|---|---|---|
+| Plans where the worst moment is better | — | **38** |
+| Plans where it is worse | — | **0** |
+| Equal worst moment, fewer 5-min slots at that level | — | 47 of 60 |
+| Plans at the proven best possible | — | **98 / 98** |
+| HLC average worst moment (≈26 moderators) | 17.3 | **19.9** (up to +4) |
+| Longest plan time | 35.6 s | 17.1 s |
+
+V12 also kept a 3-person KU shift at ≥2 working where V11 left 1. Two fixed WB70 times
+(HLC Morning 15:00 on 8 and 10 Dec) cannot be planned under the 45-minute rule (the meeting ends 20 min
+before the shift ends); one AZ meeting (09:00 shift, 15:00) is planned with a per-person relaxation.
+
+
+---
+
+# Previous release: V11.4.9 — Speed + wrong-shift guards (hotfix on V11.4.8)
+
+Hotfix on top of the consolidated **V11.4.8** package (manual add + Dark PNG are kept).
+**No business rule changed**: break entitlements, windows, inside-time limits, fixed-WB70
+priority, Ticket coverage, optimizer model, Lark Base 12-column TSV and WFM CSV are unchanged.
+
+## Changes in V11.4.9
+
+### 1. Planner no longer freezes when choosing PU / shift
+- Every rerun used to re-validate the whole roster pairwise: ~2.8 s per call, 3 calls for Morning
+  (**~8–9 s on every click** with a 9.5k-row roster). Validation now groups rows by email/name
+  (identical results, ~25 ms) and is cached once per published roster snapshot.
+- Measured offline with the real 7–13 Dec roster, HLC Morning selected: **8.3–9.3 s → 0.08 s per rerun**.
+- Image cache is keyed by Batch ID and only the selected Light/Dark theme is rendered.
+
+### 2. Guards against generating / copying a plan for the wrong shift
+- The planner **preselects the next shift to start** (Istanbul time) and warns when another shift is selected.
+- The Generate button shows its context: `Generate breaks · HLC · 2026-12-11 · Mid · 29 moderators`.
+- The result shows a banner: `Plan for: HLC · 11 Dec 2026 (Friday) · Mid · … · Batch …`.
+- **Plan input fingerprint**: if the moderator table, any break rule, the selection or a published
+  snapshot changes after Generate, the old plan is hidden and **Copy for Lark Base disappears**
+  until a new plan is generated.
+
+### 3. WB70 checks
+- **Weekly WB70 Upload** now tests every matched fixed WB70 time against the default break rules
+  and lists those that can never fit (with the reason), so WFM can correct the file before planning day.
+  Publishing is not blocked. (7–13 Dec file: 3 of 82 fixed times fail; 8 fit only by relaxing Long/overlap rules.)
+- **Break Planner** warns when the WB70 file assigns WB70 to someone who is not in the plan
+  (that WB70 would otherwise silently become WB20).
+
+### 4. Small fixes
+- Access password with Turkish characters no longer crashes (`hmac.compare_digest` on non-ASCII str).
+- Dates/times use Europe/Istanbul (Streamlit Cloud runs in UTC).
+- "Fallback used" was shown for valid time-limited MILP plans; now: greedy fallback = warning,
+  time-limit MILP plan = info, otherwise nothing.
+- `MEDICAL`, `Tİ`, `YI` added to non-shift status codes (they were already not planned; this only removes warnings).
+- One version constant (`APP_VERSION`) for title and sidebar. **Deployment guard**: the app stops with a clear
+  message if `roster.py`, `optimizer.py` or `planning_guards.py` come from another release
+  (the cause of the 11 Nov and 18 Nov production errors).
+
+## Files
+| File | Status |
+|---|---|
+| `app.py` | changed |
+| `roster.py` | changed (fast validation, memoized parsers, status codes, `MODULE_VERSION`) |
+| `optimizer.py` | changed (`SolverStatus` field, `MODULE_VERSION`; model unchanged) |
+| `planning_guards.py` | **new** — must be uploaded together with `app.py` |
+| `test_hotfix_v1149.py` | **new** |
+| `wb70.py`, `exports.py`, `exclusions.py`, requirements, packages | unchanged from V11.4.8 |
+
+## Deploy
+1. Upload **all files** from this package to the GitHub repository root (including the new `planning_guards.py`).
+2. Commit to the branch used by Streamlit Cloud and reboot the app.
+3. Check the sidebar shows **V11.4.9**. If the app shows "Deployment mismatch", a file is missing or old.
+4. Smoke test: Break Planner opens on the next shift → Generate → change one rule → plan is hidden →
+   Generate again → Copy for Lark Base. Upload the weekly WB70 file and review the fixed-time check.
+
+## Verification performed (offline)
+- `test_hotfix_v1149.py`: all pass (version guard, Turkish password, next-shift cases incl. after midnight,
+  fingerprint sensitivity, validation identical to V11.4.8 incl. order, WB70 checks, solver status).
+- `test_quota_reads.py`, `test_wb70_core_limits.py`: pass. `test_manual_dark.py`: manual-add and
+  mixed-Morning/Lark/WFM blocks pass; Plotly figure blocks could not run (Plotly not installed offline).
+- Real-data run of `app.py` with a Streamlit stand-in and the 7–13 Dec roster/WB70 files:
+  password gate, mismatch guard, next-shift preselection, Generate (HLC Mid, 29 moderators),
+  plan hidden after rule/table change and shown again when reverted, WB70 upload check, roster page.
+- **Not verified here**: the real Streamlit UI, Google Sheets publish/restore, Kaleido PNG rendering,
+  browser clipboard → Lark paste. Check these on Streamlit Cloud after deploying.
+
+---
+
+# Previous release: V11.4.8 — Manual Add + Dark PNG exports
+
+This is a consolidated GitHub-root source package based on V11.4.7. Keep Streamlit Secrets in the Streamlit dashboard (do **not** upload private credentials to GitHub).
+
+## Changes in V11.4.8
+
+### 1. Add a moderator manually to the selected date / PU / shift
+
+Inside **Break Planner**, after selecting Date + PU + Shift, use **Manually add a moderator to this plan**.
+
+- Enter the moderator's **full name**, **real email**, and **individual shift code**. These are mandatory for WFM CSV and Lark Base exports.
+- For a combined Morning plan, choose actual hours (`0730-1630`, `0800-1700`, `0900-1800`) individually. Mid and Night use the selected group's code.
+- The new person appears in the normal editable moderator table: Include, WB70, Ticket, fixed WB70 time and duration can be set there. If the published weekly WB70 workbook has an assignment for that name, it is automatically proposed.
+- Additions and removals **only affect this browser session and this Date/PU/Shift**. They do not change the shared roster or Google Sheets. After add/remove, generate a **new** break plan before sharing.
+- Duplicate moderator names, duplicate emails, invalid emails, unsupported shift codes, and the permanent excluded moderator are rejected.
+- The manually added person is included in Full PU timetable, heatmap, WFM shift CSV and 12-column Lark Base Copy export once the plan is regenerated.
+
+### 2. Dark export theme (no change to existing light V10 visuals)
+
+The Generated Break Schedule includes separate **Light / Dark** radio choices for the full-PU timetable and concurrent-break heatmap. The PNG preview and download reflect the selected theme. The dark variant is computed **only when selected** (the app continues to use the same Plotly/Kaleido high-resolution export pipeline). Existing original light exports are unchanged.
+
+## Files changed
+
+- `app.py`: session-only add/remove controls, validations, export theme controls
+- `exports.py`: two additional dark PNG generation functions; existing export functions unchanged
+
+All other application modules and dependency files are unchanged from the consolidated V11.4.7 package. No change to optimizer rules, roster/WB70 persistence, Ticket coverage, WFM format, Lark Base TSV schema, or Secrets.
+
+## Deploy
+
+1. Extract this archive into the **root** of the GitHub repository (where `app.py` lives), replacing matching files. Do not upload `.pyc` or credentials.
+2. Commit changes to the branch used by Streamlit Cloud.
+3. Reboot/redeploy the Streamlit app.
+4. Choose a date, PU and shift; test a manual addition then regenerate and verify the Lark Base/WFM exports.
+5. Switch Full PU timetable and heatmap themes to **Dark** and test both PNG downloads.
+
+## Verification performed
+
+- Python syntax checks across all `.py` source files.
+- `test_manual_dark.py`: temporary additions, duplicates/exclusions, mixed-Morning optimizer, 12-column Lark and WFM format, dark Plotly figure properties and text labels.
+- `test_wb70_core_limits.py`: fixed-WB70 hard limits and existing shift defaults.
+- `test_quota_reads.py`: Google Sheets read request batching and fail-closed behavior.
+- The local runner has Chromium but lacks Kaleido, and external package installation is blocked. Therefore dark PNG **binary rendering could not be verified locally**. The app's pinned `kaleido==1.5.0` plus `packages.txt` Chromium remain in place. Verify the final PNG render on Streamlit Cloud.
