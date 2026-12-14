@@ -308,8 +308,9 @@ def create_timetable_figure(
             side="bottom",
         ),
         yaxis=dict(
-            showgrid=True,
-            gridcolor="#f3f4f6",
+            # V12.1: row separators (below) replace the grid line that ran
+            # through the middle of every moderator's bars.
+            showgrid=False,
             title="",
             # Avoid automatic tick-label clipping across Plotly versions.
             showticklabels=False,
@@ -346,7 +347,32 @@ def create_timetable_figure(
             align="right",
             font=dict(family="Montserrat, sans-serif", size=14, color="#1c2838"),
         )
+    add_row_separators(fig, num_moderators, name_gutter)
     return fig, dynamic_height
+
+
+ROW_SEPARATOR_NAME = "row-separator"
+ROW_SEPARATOR_LIGHT = "#C7D0DC"
+ROW_SEPARATOR_DARK = "#3B4B63"
+EXPORT_WIDTH = 1800
+EXPORT_RIGHT_MARGIN = 45
+
+
+def add_row_separators(fig, num_rows, name_gutter, color=ROW_SEPARATOR_LIGHT):
+    """V12.1: a thin line between every moderator row, running the full row
+    width — from the left edge of the name column to the right edge of the
+    chart — so crowded plans (HLC) are easy to follow across."""
+    plot_width = EXPORT_WIDTH - name_gutter - EXPORT_RIGHT_MARGIN
+    left = -(name_gutter - 8) / plot_width      # paper x of the name column's left edge
+    for boundary in range(num_rows + 1):
+        fig.add_shape(
+            type="line", name=ROW_SEPARATOR_NAME,
+            xref="paper", x0=left, x1=1,
+            yref="y", y0=boundary - 0.5, y1=boundary - 0.5,
+            line=dict(color=color, width=1),
+            layer="above",  # lines sit in the gaps between bars, so they never cover a break
+        )
+    return fig
 
 
 def generate_timetable_png(payload):
@@ -617,6 +643,9 @@ def _apply_dark_plotly_theme(fig, *, is_heatmap=False):
         # Full PU moderator names use explicit annotations in the left gutter.
         for annotation in fig.layout.annotations:
             annotation.font.color = text
+        for shape in fig.layout.shapes:
+            if shape.name == ROW_SEPARATOR_NAME:
+                shape.line.color = ROW_SEPARATOR_DARK
     return fig
 
 

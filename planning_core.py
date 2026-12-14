@@ -20,7 +20,7 @@ from optimizer import (
 from optimizer_v12 import ABS_MIN_INSIDE, Profile, best_pattern, relax_fixed_wb70, solve
 from roster import canonical_shift, normalize_name, parse_shift_code, shift_label
 
-MODULE_VERSION = "12.0"
+MODULE_VERSION = "12.1"
 
 
 # Morning staff on these alternate schedules are optimized together. Individual
@@ -60,11 +60,11 @@ def shift_rule_defaults(selected_date, code, pu=None):
         pressure_class = "Morning"
     if preset == "Custom" and 14 <= start.hour < 20:
         pressure_class = "Mid"
-    # HLC default inside and boundary margins are 45–105; all other main
-    # PU shifts retain 60–90. All rules remain editable at plan time.
-    hlc = pu == "HLC" and preset in ("Morning", "Mid", "Night")
-    start_gap = 45 if hlc else 60
-    end_gap = 45 if hlc else (60 if preset != "Custom" else 45)
+    # V12.1 (14 Dec 2026): HLC uses the same defaults as every other PU —
+    # breaks from 60 min after shift start to 60 min before shift end, inside
+    # time 60–90 (Custom shifts: end margin 45). All rules stay editable.
+    start_gap = 60
+    end_gap = 60 if preset != "Custom" else 45
     earliest = start + timedelta(minutes=start_gap)
     final = end - timedelta(minutes=end_gap)
     if preset == "Morning":

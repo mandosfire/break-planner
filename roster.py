@@ -19,15 +19,29 @@ import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
-MODULE_VERSION = "12.0"  # app.py refuses to run with mismatched module versions
+MODULE_VERSION = "12.1"  # app.py refuses to run with mismatched module versions
 FLOOR_DATE = date(2026, 11, 4)
 PU_SHEETS = {
     "BD Shifts Live Agents": "Agent",
     "BD Shifts RM&OnCall": "Oncall",
     "BD Shifts Live HLC": "HLC",
     "LIVE-KU-ROW-AGENT-HLC": "KU",
-    "LIVE-OTHERLANG-ROW-AGENT-HLC": "AZ",
+    "LIVE-AZ-ROW-AGENT-HLC": "AZ",   # renamed by WFM in Dec 2026 (was LIVE-OTHERLANG-ROW-AGENT-HLC)
 }
+# Older names still accepted, so earlier workbooks keep importing.
+PU_SHEET_ALIASES = {
+    "LIVE-AZ-ROW-AGENT-HLC": ("LIVE-OTHERLANG-ROW-AGENT-HLC",),
+}
+
+
+def _match_sheet(sheet_name, paths):
+    """Find a PU worksheet by its name or an older alias; ignores case and outer spaces."""
+    by_key = {str(name).strip().casefold(): name for name in paths}
+    for candidate in (sheet_name, *PU_SHEET_ALIASES.get(sheet_name, ())):
+        found = by_key.get(candidate.strip().casefold())
+        if found is not None:
+            return found
+    return None
 PUS = list(PU_SHEETS.values())
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -195,10 +209,13 @@ def parse_workbook(file_content):
     with z:
         strings = _excel_shared_strings(z)
         paths = _excel_sheet_paths(z)
-        missing = [name for name in PU_SHEETS if name not in paths]
+        found_sheets = {name: _match_sheet(name, paths) for name in PU_SHEETS}
+        missing = [name for name, found in found_sheets.items() if found is None]
         if missing:
-            raise ValueError("Missing required PU worksheet(s): " + ", ".join(missing))
-        for sheet_name, pu in PU_SHEETS.items():
+            raise ValueError("Missing required PU worksheet(s): " + ", ".join(missing)
+                             + ". Worksheets in the file: " + ", ".join(sorted(paths)))
+        for canonical_name, pu in PU_SHEETS.items():
+            sheet_name = found_sheets[canonical_name]
             rows = _excel_rows(z, paths[sheet_name], strings)
             date_headers = []
             for col, value in rows.get(8, {}).items():

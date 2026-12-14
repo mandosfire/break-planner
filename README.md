@@ -1,4 +1,31 @@
-# Live Break Planner V12.0 — Headcount optimizer
+# Live Break Planner V12.1 — HLC defaults, renamed AZ worksheet, readable timetable
+
+Small update on V12.0 (headcount engine). Exports, engine and stored data are unchanged.
+
+## Changes
+1. **HLC default break rules = all other PUs.** Morning 08:30–15:30, Mid 16:00–23:00, Night 00:30–07:00,
+   inside time 60–90 min (was HLC 08:15–15:45 / 15:45–23:15 / 00:15–07:15, 45–105). Still editable per plan;
+   nobody below 45 min. The HLC 15:00–16:30 overlap preference (tie-break only) is unchanged.
+2. **Shift Schedule upload:** the AZ worksheet is now `LIVE-AZ-ROW-AGENT-HLC`. The old name
+   `LIVE-OTHERLANG-ROW-AGENT-HLC` is still accepted, matching ignores case and outer spaces, and a missing
+   worksheet error now lists the worksheets found in the file. Record IDs do not depend on the sheet name.
+3. **Timetable PNG:** a thin separator line between every moderator row, from the name column to the right
+   edge (light and dark theme); the grid line that crossed the bars was removed.
+
+## Files changed
+`app.py`, `roster.py`, `planning_core.py`, `planning_guards.py`, `exports.py` (version bump only:
+`optimizer.py`, `optimizer_v12.py`); new `test_v12_1.py`; `test_wb70_core_limits.py` updated to the new HLC defaults.
+Upload all files and reboot; the sidebar must show **V12.1**.
+
+## Verified offline
+All tests pass. The real 7–13 Dec schedule parses identically (9,522 records) with the AZ sheet renamed;
+V12.0 fails on it with "Missing required PU worksheet". All 21 real HLC plans of that week generate with the new
+defaults except the two known 15:00 meetings that leave 20 min to shift end. Not verified here: PNG rendering
+(Plotly/Kaleido not available offline) — check one HLC timetable after deploying.
+
+---
+
+# Previous release: V12.0 — Headcount optimizer
 
 Builds on V11.4.9 (speed + wrong-shift guards) and V11.4.8 (manual add + Dark PNG).
 Exports are unchanged: Lark Base 12-column TSV, WFM planned shift record CSV, PNGs, CSV.

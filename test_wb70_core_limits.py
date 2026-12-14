@@ -28,8 +28,9 @@ def rules(pu, code):
         'final':d['final'].strftime('%H:%M'),
         'meal_start':d['meal_start'].strftime('%H:%M'),
         'meal_end':d['meal_end'].strftime('%H:%M'),
-        'min_gap':45 if pu=='HLC' else 60,
-        'max_gap':105 if pu=='HLC' else 90,
+        # V12.1: HLC defaults equal all other PUs (60-90).
+        'min_gap':60,
+        'max_gap':90,
         'allow_wb70_second_half':d['preset'] in ('Morning','Night'),
         'durations':{'Short':15,'Meal':30,'WB20':20,'WB70':70},
     }
@@ -84,9 +85,9 @@ print('PASS fixed-WB70 priority modes preserve earliest/final/inside hard limits
 
 # Ordinary and fixed-WB70 planning should still produce complete, valid plans.
 for pu, code, fixed in [
-    ('HLC','0730-1630','12:00'),
-    ('HLC','1500-0000','15:45'),
-    ('HLC','2330-0800','00:15'),
+    ('HLC','0730-1630','12:30'),  # V12.1: 12:00 has no valid 60-90 layout
+    ('HLC','1500-0000','16:00'),
+    ('HLC','2330-0800','00:30'),
     ('Agent','0730-1630',''),
     ('Agent','2330-0800','00:30'),
 ]:
@@ -125,7 +126,7 @@ for limits in ((70,90),(30,55)):
 
 # Alternate Morning shift keeps its own shifted mandatory window.
 alt=compute_breaks(DAY,'HLC','0730-1630',[person('Alternate Morning','0900-1800','13:00')],rules('HLC','0730-1630'))
-assert audit(alt,45,105)==1
+assert audit(alt,60,90)==1
 assert {b['ShiftCode'] for b in alt['schedule']}=={'0900-1800'}
 print('PASS alternate Morning actual shift + mandatory rules')
 print('ALL V11.4.5 REGRESSION TESTS PASSED')
