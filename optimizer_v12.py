@@ -32,13 +32,16 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
-MODULE_VERSION = "12.1"
+MODULE_VERSION = "12.2"
 STEP = 5
 ABS_MIN_INSIDE = 45          # nobody works less than 45 min between breaks, ever
 LONG_INSIDE = 90             # an inside stretch >= 90 min is "Long"
 LEVEL_WEIGHTS = (1000.0, 30.0, 1.0)
-Z_WEIGHT = 1_000_000.0
+Z_WEIGHT = 10_000_000.0     # must exceed PEAK_WEIGHT x headcount
 PREF_PENALTY = 0.01          # < any unit of the headcount objective: tie-break only
+# V12.2: after the worst 5 minutes, keep as few people as possible on break at
+# the same time (no crowd leaving together). Larger than any level penalty.
+PEAK_WEIGHT = 250_000.0
 BREAK_TYPES = ("Short", "Meal", "WB20", "WB70")
 
 
@@ -346,6 +349,7 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
             ref = np.where(active, working, 1e6)
             # convex marginal penalty: losing a moderator where few work costs most
             marg = np.where(active, (100.0 / np.maximum(ref, 0.5)) ** 3, 0.0)
+            marg = marg + 20.0 * load            # V12.2: spread own breaks (fewer at once)
             if g["ticket"] and cap is not None:
                 marg = marg + np.where(ticket_load + 1 > cap + 1e-9, 1e9, 0.0)
             found = best_pattern(g["profile"], marg, g["offset"])
@@ -366,28 +370,32 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
         A = np.stack([G[gi]["vecs"][j] for gi, j in cols], axis=1) if n else np.zeros((T, 0))
         R = len(rows_t)
         z_idx, d_idx = n, n + 1
-        nv = n + 1 + R * K
+        nv = n + 1 + R * K + 1          # last variable: P = peak on break (V12.2)
         c = np.zeros(nv)
+        c[nv - 1] = PEAK_WEIGHT
         c[:n] = [G[gi]["pref"][j] for gi, j in cols]
         c[z_idx] = -Z_WEIGHT
         for k, w in enumerate(LEVEL_WEIGHTS):
             c[d_idx + k * R:d_idx + (k + 1) * R] = w
         A_act = sp.csr_matrix(A[rows_t])
         ones = sp.csr_matrix(np.ones((R, 1)))
-        blocks = [sp.hstack([A_act, ones, sp.csr_matrix((R, R * K))])]
+        blocks = [sp.hstack([A_act, ones, sp.csr_matrix((R, R * K + 1))])]
         rhs = [S[rows_t] + E[rows_t]]
         for k in range(K):
             dblock = sp.lil_matrix((R, R * K))
             for r in range(R):
                 dblock[r, k * R + r] = -1.0
-            blocks.append(sp.hstack([A_act, ones, dblock.tocsr()]))
+            blocks.append(sp.hstack([A_act, ones, dblock.tocsr(), sp.csr_matrix((R, 1))]))
             rhs.append(S[rows_t] + E[rows_t] - (k + 1))
         ticket_rows = None
         if cap is not None and any(g["ticket"] for g in G):
             mask = np.array([1.0 if G[gi]["ticket"] else 0.0 for gi, _ in cols])
-            blocks.append(sp.hstack([sp.csr_matrix(A * mask), sp.csr_matrix((T, 1 + R * K))]))
+            blocks.append(sp.hstack([sp.csr_matrix(A * mask), sp.csr_matrix((T, 1 + R * K + 1))]))
             rhs.append(cap)
             ticket_rows = T
+        # Peak rows: load[t] - P <= 0 for every slot.
+        blocks.append(sp.hstack([sp.csr_matrix(A), sp.csr_matrix((T, 1 + R * K)), sp.csr_matrix(-np.ones((T, 1)))]))
+        rhs.append(np.zeros(T))
         A_ub = sp.vstack(blocks).tocsr()
         b_ub = np.concatenate(rhs)
         A_eq = sp.lil_matrix((len(G), nv))
@@ -402,13 +410,14 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
     # Valid ceiling for Z even if column generation stops early (Lagrangian
     # bound). For any plan, objective = -Z_WEIGHT*Z + P with 0 <= P <= p_max,
     # because each level deficit d[t,k] <= k+1 at the plan's own Z.
-    p_max = sum(w * (k + 1) for k, w in enumerate(LEVEL_WEIGHTS)) * int(active.sum()) + 2 * PREF_PENALTY * len(people)
+    p_max = (sum(w * (k + 1) for k, w in enumerate(LEVEL_WEIGHTS)) * int(active.sum())
+             + PEAK_WEIGHT * len(people) + 2 * PREF_PENALTY * len(people))
     best_bound = None
     while True:
         iterations += 1
         cols, n, c, A_ub, b_ub, A_eq, b_eq, ticket_rows, R = build(False)
         lp = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq,
-                     bounds=[(0, None)] * n + [(0, None)] + [(0, None)] * (R * K), method="highs")
+                     bounds=[(0, None)] * len(c), method="highs")
         if lp.status != 0:
             break
         lp_z = float(lp.x[n])
@@ -420,6 +429,7 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
         u_ticket = np.zeros(T)
         if ticket_rows is not None:
             u_ticket = -y[R * (K + 1):R * (K + 1) + T]
+        u -= y[-T:]                      # peak rows apply to every slot (V12.2)
         sigma = lp.eqlin.marginals
         added = 0
         lagrangian = float(lp.fun)
@@ -462,7 +472,7 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
         return choice if ok else None
 
     # Stage 1: variables x (n) + Z; rows = Z-rows (+ ticket rows) + one-pattern-per-person.
-    keep = np.r_[np.arange(R), np.arange(R * (K + 1), A_ub.shape[0])] if ticket_rows is not None else np.arange(R)
+    keep = np.r_[np.arange(R), np.arange(R * (K + 1), A_ub.shape[0] - T)] if ticket_rows is not None else np.arange(R)
     A1 = A_ub[keep][:, :n + 1]
     c1 = np.zeros(n + 1)
     c1[n] = -1.0
@@ -476,7 +486,8 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
     if stage1_choice is not None:
         candidates.append(("milp_optimal" if stage1.success else "milp_time_limit", stage1_choice))
         z1 = int(round(stage1.x[n]))
-        # Stage 2: Z fixed at z1; minimise slots at the low levels + preferences.
+        # Stage 2: Z fixed at z1; then (V12.2) minimise the peak number of
+        # moderators on break at once (P, last variable), then low-level slots.
         lower = np.zeros(nv)
         lower[n] = z1
         upper2 = upper.copy()
@@ -485,7 +496,8 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
         c2[n] = 0.0
         integ2 = np.zeros(nv)
         integ2[:n] = 1
-        t_left = min(6.0, max(1.5, time_limit - (_time.perf_counter() - t0)))
+        integ2[nv - 1] = 1
+        t_left = min(8.0, max(1.5, time_limit - (_time.perf_counter() - t0)))
         stage2 = milp(c2, integrality=integ2, bounds=Bounds(lower, upper2),
                       constraints=[LinearConstraint(A_ub, -np.inf, b_ub), LinearConstraint(A_eq, b_eq, b_eq)],
                       options={"time_limit": t_left, "mip_rel_gap": mip_gap, "disp": False})
@@ -501,10 +513,10 @@ def solve(people, S, E, active, ticket_cap=None, time_limit=20.0, mip_gap=1e-3):
                 ld += G[gi]["vecs"][j]
         w = S + E - ld
         z = int(round(w[active].min())) if active.any() else 0
-        score = -Z_WEIGHT * z
-        for k, wt in enumerate(LEVEL_WEIGHTS):
-            score += wt * np.maximum(0, z + k + 1 - w[active]).sum()
-        score += sum(G[gi]["pref"][j] for gi, js in choice.items() for j in js)
+        levels = sum(wt * np.maximum(0, z + k + 1 - w[active]).sum() for k, wt in enumerate(LEVEL_WEIGHTS))
+        levels += sum(G[gi]["pref"][j] for gi, js in choice.items() for j in js)
+        # Strict priority: worst moment, then peak on break, then levels.
+        score = (-z, int(round(ld.max())) if T else 0, float(levels))
         tl = np.zeros(T)
         for gi, js in choice.items():
             if G[gi]["ticket"]:

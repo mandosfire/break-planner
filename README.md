@@ -1,4 +1,32 @@
-# Live Break Planner V12.1 — HLC defaults, renamed AZ worksheet, readable timetable
+# Live Break Planner V12.2 — no crowding on break, HLC overlap rule retired
+
+Update on V12.1. Exports (Lark 12-column TSV, WFM CSV, PNG/CSV) and stored data are unchanged.
+
+## Changes
+1. **HLC 15:00–16:30 overlap rule retired** (Morning last break / Mid first break) in both the V12 engine
+   (was a tie-break preference) and the V11 legacy engine (was hard). The neighbouring-shift count still applies.
+2. **No more crowds leaving together.** Priorities are now, strictly in this order:
+   (1) most moderators working in the worst 5 minutes — never sacrificed;
+   (2) **as few moderators on break at the same time as possible**;
+   (3) fewer 5-minute slots at the lowest level.
+   Before, the engine saw the shift overlap as "free" and stacked breaks there; the peak is now part of the
+   model from the first step (column generation), not only a final tie-break.
+
+## Measured on the real 7–13 Dec HLC week (21 plans, generated in real order, 60–90 defaults)
+| | V12.1 | **V12.2** | V11 legacy |
+|---|---|---|---|
+| Worst-moment working headcount | same | **same in all 21 plans** | — |
+| Average peak on break at once | 13.0 | **9.5** | 13.2 |
+| Highest peak on break at once | 19 | **11** | 17 |
+| Longest plan time | 4.3 s | 7.3 s | 9.3 s |
+
+## Files changed
+`optimizer_v12.py`, `planning_core.py`, `app.py`; version bump only: `optimizer.py`, `roster.py`,
+`planning_guards.py`; new `test_v12_2.py`. Upload all files and reboot; the sidebar must show **V12.2**.
+
+---
+
+# Previous release: V12.1 — HLC defaults, renamed AZ worksheet, readable timetable
 
 Small update on V12.0 (headcount engine). Exports, engine and stored data are unchanged.
 

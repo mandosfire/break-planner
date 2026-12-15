@@ -59,7 +59,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.1"
+APP_VERSION = "12.2"
 # The Lark Base TSV/clipboard export is embedded here intentionally.
 # It remains functional even when an older lark_base_export.py exists in GitHub.
 # No Lark API calls, no person lookup, and no server-side clipboard.
@@ -744,13 +744,10 @@ def display_generated(payload):
         if payload.get("relaxations"):
             st.warning("Fixed WB70 (Team Meeting) did not fit the rules for these moderators; their limits were relaxed:")
             st.dataframe(pd.DataFrame(payload["relaxations"]), width="stretch", hide_index=True)
-        if payload.get("overlap_preference_missed"):
-            st.info(f"HLC overlap preference (15:00–16:30) was not followed for {len(payload['overlap_preference_missed'])} moderator(s) "
-                    "because following it would lower the working headcount: " + ", ".join(payload["overlap_preference_missed"]))
     else:
-        st.caption("All moderators, including those with fixed WB70, must satisfy the selected break window and inside-time limits. Fixed WB70 stays at its assigned time; secondary Long/overlap rules may be relaxed if needed. Generated plans remain in this browser session only.")
+        st.caption("All moderators, including those with fixed WB70, must satisfy the selected break window and inside-time limits. Fixed WB70 stays at its assigned time; the secondary Long rule may be relaxed if needed. Generated plans remain in this browser session only.")
     if payload.get("wb70_priority_overrides") and payload.get("engine") != "v12":
-        st.warning("Fixed WB70 required relaxing secondary Long or HLC overlap rules (never inside-time or break-window limits) for: " + ", ".join(payload["wb70_priority_overrides"]))
+        st.warning("Fixed WB70 required relaxing the secondary Long rule (never inside-time or break-window limits) for: " + ", ".join(payload["wb70_priority_overrides"]))
     if payload.get("wb70_ticket_coverage_exception"):
         st.warning("Fixed WB70 assignments create unavoidable periods without Ticket Moderator coverage. Review these assignments before use.")
     cache=st.session_state.get("result_exports")
@@ -1037,7 +1034,7 @@ def break_planner():
         st.caption("Rules remain fully customizable. All PUs (HLC included) default to 60–90 minute inside limits; "
                    f"nobody ever works less than {ABS_MIN_INSIDE} minutes between breaks. V12: a fixed WB70 (Team Meeting) never moves — "
                    "if it cannot fit, only that person's window/inside limits are relaxed, as little as possible. "
-                   "The HLC 15:00–16:30 overlap placement is followed only when it costs no working moderator.")
+                   "After the worst 5 minutes, the planner keeps as few moderators as possible on break at the same time.")
         a,b,c,d=st.columns(4)
         with a:
             earliest=st.text_input("Earliest break allowed",defaults["earliest"].strftime("%H:%M"),key=f"early_rules_v5_{pu}_{code}")

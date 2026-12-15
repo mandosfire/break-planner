@@ -20,7 +20,7 @@ from optimizer import (
 from optimizer_v12 import ABS_MIN_INSIDE, Profile, best_pattern, relax_fixed_wb70, solve
 from roster import canonical_shift, normalize_name, parse_shift_code, shift_label
 
-MODULE_VERSION = "12.1"
+MODULE_VERSION = "12.2"
 
 
 # Morning staff on these alternate schedules are optimized together. Individual
@@ -200,21 +200,10 @@ def compute_breaks_v11(selected_date, pu, code, chosen_rows, rule):
                 )
         person_start = item["start"]
         person_end = item["end"]
-        # HLC final Morning break must fit inside overlap; Mid first break
-        # must START in overlap (it may end after 16:30, e.g. fixed WB70).
-        overlap_day = person_start.date()
-        overlap_start = datetime.combine(overlap_day, time(15, 0))
-        overlap_end = datetime.combine(overlap_day, time(16, 30))
-        first_overlap = (
-            (int((overlap_start-person_start).total_seconds()/60),
-             int((overlap_end-person_start).total_seconds()/60))
-            if pu == "HLC" and defaults["preset"] == "Mid" else None
-        )
-        last_overlap = (
-            (int((overlap_start-person_start).total_seconds()/60),
-             int((overlap_end-person_start).total_seconds()/60))
-            if pu == "HLC" and defaults["preset"] == "Morning" else None
-        )
+        # V12.2 (15 Dec 2026): the HLC Morning-last / Mid-first 15:00–16:30
+        # overlap rule is retired in both engines.
+        first_overlap = None
+        last_overlap = None
         profile = (
             tuple((b, counts[b]) for b in BREAK_TYPES),
             tuple((b, dur[b]) for b in BREAK_TYPES),
@@ -367,12 +356,6 @@ def compute_breaks_v11(selected_date, pu, code, chosen_rows, rule):
         if mod["WB70PriorityMode"] == "strict":
             if any(a >= 90-0.01 and b >= 90-0.01 for a,b in zip(chronological_gaps, chronological_gaps[1:])):
                 raise RuntimeError(f"Consecutive Long inside times for {mod['Name']}")
-            if pu == 'HLC' and defaults['preset'] == 'Morning':
-                if seq[-1]['Start'] < datetime.combine(mod['ShiftStart'].date(), time(15,0)) or seq[-1]['Finish'] > datetime.combine(mod['ShiftStart'].date(), time(16,30)):
-                    raise RuntimeError(f"Morning overlap violation for {mod['Name']}")
-            if pu == 'HLC' and defaults['preset'] == 'Mid':
-                if not datetime.combine(mod['ShiftStart'].date(), time(15,0)) <= seq[0]['Start'] <= datetime.combine(mod['ShiftStart'].date(), time(16,30)):
-                    raise RuntimeError(f"Mid overlap violation for {mod['Name']}")
 
     if len(tickets) >= 2:
         ticket_names = {m["Name"] for m in tickets}
@@ -498,7 +481,7 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
 
     Same inputs, rules, audits and output contract as compute_breaks_v11, plus:
     - neighbouring shifts on the same PU are counted (neighbor_context);
-    - HLC Morning-last / Mid-first overlap placement is a tie-break preference;
+    - after the worst 5 minutes, as few moderators as possible on break at once (V12.2);
     - a fixed WB70 (Team Meeting) that cannot fit is kept and ONLY that person's
       limits are relaxed minimally; inside time never goes below 45 minutes.
     """
@@ -578,8 +561,6 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
                 raise ValueError(f"{name}: the uploaded fixed WB70 {fixed_clock} ({dur['WB70']} min) "
                                  f"falls outside the actual shift {item['code']}.")
         rel = lambda dt: int((dt - person_start).total_seconds() / 60)  # noqa: E731
-        overlap = (rel(datetime.combine(person_start.date(), time(15, 0))),
-                   rel(datetime.combine(person_start.date(), time(16, 30))))
         profile = Profile(
             total=shift_minutes,
             counts=tuple((b, counts[b]) for b in BREAK_TYPES),
@@ -588,9 +569,8 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
             meal_start=rel(meal_start), meal_end=rel(meal_end),
             min_inside=min_gap, max_inside=max_gap,
             fixed_wb70=fixed_mins, allow_wb70_second_half=bool(rule["allow_wb70_second_half"]),
-            # HLC overlap placement is a preference (business decision 7 Dec 2026).
-            first_pref=overlap if pu == "HLC" and defaults["preset"] == "Mid" else None,
-            last_pref=overlap if pu == "HLC" and defaults["preset"] == "Morning" else None,
+            # V12.2: HLC overlap preference retired (15 Dec 2026).
+            first_pref=None, last_pref=None,
         )
         if profile not in relax_cache:
             if fixed_mins is not None:
@@ -684,12 +664,6 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
             raise RuntimeError(f"Break-window validation failure for {mod['Name']}")
         if mod["WB70PriorityMode"] == "strict" and any(a >= 90 - 0.01 and b >= 90 - 0.01 for a, b in zip(gaps, gaps[1:])):
             raise RuntimeError(f"Consecutive Long inside times for {mod['Name']}")
-        day = mod["ShiftStart"].date()
-        o_start, o_end = datetime.combine(day, time(15, 0)), datetime.combine(day, time(16, 30))
-        if pu == "HLC" and defaults["preset"] == "Morning" and not (seq[-1]["Start"] >= o_start and seq[-1]["Finish"] <= o_end):
-            overlap_missed.append(mod["Name"])
-        if pu == "HLC" and defaults["preset"] == "Mid" and not (o_start <= seq[0]["Start"] <= o_end):
-            overlap_missed.append(mod["Name"])
 
     if len(tickets) >= 2:
         ticket_names = {m["Name"] for m in tickets}
