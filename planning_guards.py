@@ -22,7 +22,7 @@ import math
 
 from roster import canonical_shift, normalize_name, parse_shift_code
 
-MODULE_VERSION = "12.2"
+MODULE_VERSION = "12.3"
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 MORNING_CODES = ("0730-1630", "0800-1700", "0900-1800")
 # Planner group code -> wall-clock start of that shift group.
@@ -163,8 +163,11 @@ def fixed_wb70_feasibility(entries, roster_rows, defaults_fn):
             unfixable.append({**base, "Problem": "The meeting is outside the moderator's shift"})
             continue
         preset = group_defaults["preset"]
-        # V12.1: HLC defaults equal all other PUs.
-        min_gap, max_gap = (60, 90) if preset != "Custom" else (45, 105)
+        # V12.3: HLC inside time 45–105 (windows equal to other PUs).
+        if preset == "Custom":
+            min_gap, max_gap = 45, 105
+        else:
+            min_gap, max_gap = (45, 105) if pu == "HLC" else (60, 90)
         profile = Profile(
             total=total,
             counts=(("Short", 3), ("Meal", 1), ("WB20", 0), ("WB70", 1)),

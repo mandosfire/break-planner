@@ -20,7 +20,11 @@ from optimizer import (
 from optimizer_v12 import ABS_MIN_INSIDE, Profile, best_pattern, relax_fixed_wb70, solve
 from roster import canonical_shift, normalize_name, parse_shift_code, shift_label
 
-MODULE_VERSION = "12.2"
+MODULE_VERSION = "12.3"
+# V12.3 (17 Dec 2026): HLC default inside time back to 45–105 min (60–90 caused
+# too many breaks at the same time). HLC break windows stay equal to other PUs.
+HLC_INSIDE = (45, 105)
+OTHER_INSIDE = (60, 90)
 
 
 # Morning staff on these alternate schedules are optimized together. Individual

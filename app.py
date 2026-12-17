@@ -39,6 +39,7 @@ from planning_core import (
     resolve_clock, compute_breaks, neighbor_context, group_code_of,
 )
 from optimizer_v12 import ABS_MIN_INSIDE
+from planning_core import HLC_INSIDE
 from exports import (
     generate_timetable_png, generate_heatmap_png,
     generate_dark_timetable_png, generate_dark_heatmap_png, generate_csv,
@@ -59,7 +60,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.2"
+APP_VERSION = "12.3"
 # The Lark Base TSV/clipboard export is embedded here intentionally.
 # It remains functional even when an older lark_base_export.py exists in GitHub.
 # No Lark API calls, no person lookup, and no server-side clipboard.
@@ -1031,7 +1032,7 @@ def break_planner():
     defaults=shift_rule_defaults(chosen_date,code,pu)
     st.markdown("### Break rules")
     with st.expander("Shift-specific timing, durations and optimization rules",expanded=True):
-        st.caption("Rules remain fully customizable. All PUs (HLC included) default to 60–90 minute inside limits; "
+        st.caption("Rules remain fully customizable. Break windows are the same for every PU; inside time defaults to 45–105 min for HLC and 60–90 min for other PUs; "
                    f"nobody ever works less than {ABS_MIN_INSIDE} minutes between breaks. V12: a fixed WB70 (Team Meeting) never moves — "
                    "if it cannot fit, only that person's window/inside limits are relaxed, as little as possible. "
                    "After the worst 5 minutes, the planner keeps as few moderators as possible on break at the same time.")
@@ -1049,8 +1050,8 @@ def break_planner():
             meal_end=st.text_input("Meal window end",defaults["meal_end"].strftime("%H:%M"),key=f"mend_{code}")
             dur_wb70=st.number_input("WB70 length (min)",5,150,70,5,key=f"dwb70_{code}")
         c1,c2,c3=st.columns(3)
-        with c1:min_gap=st.number_input("Minimum inside time (min)",ABS_MIN_INSIDE,180,(60 if defaults["preset"] != "Custom" else 45),5,key=f"mingap_rules_v5_{pu}_{code}")
-        with c2:max_gap=st.number_input("Maximum inside time (min)",0,240,(90 if defaults["preset"] != "Custom" else 105),5,key=f"maxgap_rules_v5_{pu}_{code}")
+        with c1:min_gap=st.number_input("Minimum inside time (min)",ABS_MIN_INSIDE,180,(HLC_INSIDE[0] if pu == "HLC" and defaults["preset"] != "Custom" else 60 if defaults["preset"] != "Custom" else 45),5,key=f"mingap_rules_v6_{pu}_{code}")
+        with c2:max_gap=st.number_input("Maximum inside time (min)",0,240,(HLC_INSIDE[1] if pu == "HLC" and defaults["preset"] != "Custom" else 90 if defaults["preset"] != "Custom" else 105),5,key=f"maxgap_rules_v6_{pu}_{code}")
         with c3:allow_second=st.toggle(
             "Allow WB70 in second half",
             value=defaults["preset"] in ("Morning", "Night"),

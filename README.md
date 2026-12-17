@@ -1,4 +1,22 @@
-# Live Break Planner V12.2 — no crowding on break, HLC overlap rule retired
+# Live Break Planner V12.3 — HLC inside time back to 45–105
+
+Update on V12.2. One change: HLC default inside time is **45–105 min** again (60–90 caused too many
+breaks at the same time). HLC break windows stay the same as all other PUs (Morning 08:30–15:30,
+Mid 16:00–23:00, Night 00:30–07:00). Other PUs keep 60–90. Still editable per plan; 45-min floor unchanged.
+
+Measured on the real 7–13 Dec HLC week (21 plans, real generation order):
+| | V12.2 (60–90) | **V12.3 (45–105)** |
+|---|---|---|
+| Worst-moment working headcount (avg) | 17.1 | **18.9** (higher in all 21 plans, +1 to +3) |
+| Peak on break at once (avg) | 9.5 | **8.6** |
+| Longest plan time | 7.3 s | 17.9 s |
+
+Files changed: `app.py`, `planning_core.py`, `planning_guards.py`, `test_v12_1.py`; version bump only in the rest.
+Upload **all** files, then **Reboot app**; the sidebar must show **V12.3**.
+
+---
+
+# Previous release: V12.2 — no crowding on break, HLC overlap rule retired
 
 Update on V12.1. Exports (Lark 12-column TSV, WFM CSV, PNG/CSV) and stored data are unchanged.
 

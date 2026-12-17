@@ -34,10 +34,11 @@ assert (m["earliest"].strftime("%H:%M"), m["final"].strftime("%H:%M")) == ("08:3
 n = shift_rule_defaults("2026-12-15", "2330-0800", "HLC")
 assert (n["earliest"].strftime("%H:%M"), n["final"].strftime("%H:%M")) == ("00:30", "07:00")
 app = open("app.py", encoding="utf-8").read()
-assert '(60 if defaults["preset"] != "Custom" else 45),5,key=f"mingap_rules_v5_' in app
-assert '(90 if defaults["preset"] != "Custom" else 105),5,key=f"maxgap_rules_v5_' in app
-assert 'pu == "HLC" and defaults["preset"] != "Custom"' not in app
-print("PASS HLC defaults: 08:30–15:30 / 16:00–23:00 / 00:30–07:00 windows, 60–90 inside, same as other PUs")
+from planning_core import HLC_INSIDE, OTHER_INSIDE
+assert HLC_INSIDE == (45, 105) and OTHER_INSIDE == (60, 90)   # V12.3: HLC inside time back to 45–105
+assert 'HLC_INSIDE[0] if pu == "HLC" and defaults["preset"] != "Custom" else 60' in app
+assert 'HLC_INSIDE[1] if pu == "HLC" and defaults["preset"] != "Custom" else 90' in app
+print("PASS HLC defaults: same windows as other PUs (08:30–15:30 / 16:00–23:00 / 00:30–07:00), inside 45–105")
 
 # 3. Timetable row separators (checked on a recording figure) ----------------
 if "plotly" not in sys.modules:
