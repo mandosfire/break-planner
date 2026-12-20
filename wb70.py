@@ -161,11 +161,18 @@ def parse_wb70_workbook(content):
                 raise ValueError('No WB70 worksheets found (expected HLC, Agent, AZ, Oncall or KU).')
             for pu in known:
                 matrix = _excel_rows(archive, paths[pu], strings)
-                dates = []
-                for col, value in matrix.get(4, {}).items():
-                    day = read_excel_date(value)
-                    if day and day >= FLOOR_DATE:
-                        dates.append((_colnum(col), day.isoformat()))
+                # V12.4: the date header row is usually row 4, but find it in
+                # rows 1-10 so an added/removed title row does not break uploads.
+                dates, date_row = [], 4
+                for candidate in [4] + [r for r in range(1, 11) if r != 4]:
+                    found = []
+                    for col, value in matrix.get(candidate, {}).items():
+                        day = read_excel_date(value)
+                        if day and day >= FLOOR_DATE:
+                            found.append((_colnum(col), day.isoformat()))
+                    if found:
+                        dates, date_row = found, candidate
+                        break
                 if not dates:
                     report.append({'PU':pu,'Days':0,'WB70 entries':0})
                     continue
@@ -174,7 +181,7 @@ def parse_wb70_workbook(content):
                     coverage.add((day, pu))
                     date_col, name_col, value_col = _colname(col), _colname(col+1), _colname(col+2)
                     section = ''
-                    for line in range(5, max(matrix, default=5) + 1):
+                    for line in range(date_row + 1, max(matrix, default=date_row + 1) + 1):
                         cells = matrix.get(line, {})
                         shift = str(cells.get(date_col, '')).strip().casefold()
                         if shift in ('morning', 'mid', 'night'):

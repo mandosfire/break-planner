@@ -17,10 +17,12 @@ from optimizer import (
     BREAK_TYPES, TIME_STEP, build_candidate_patterns, build_pressure_profile,
     optimize_pattern_selection, pattern_vectors,
 )
+from dataclasses import replace
+
 from optimizer_v12 import ABS_MIN_INSIDE, Profile, best_pattern, relax_fixed_wb70, solve
 from roster import canonical_shift, normalize_name, parse_shift_code, shift_label
 
-MODULE_VERSION = "12.3"
+MODULE_VERSION = "12.4"
 # V12.3 (17 Dec 2026): HLC default inside time back to 45–105 min (60–90 caused
 # too many breaks at the same time). HLC break windows stay equal to other PUs.
 HLC_INSIDE = (45, 105)
@@ -575,6 +577,9 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
             fixed_wb70=fixed_mins, allow_wb70_second_half=bool(rule["allow_wb70_second_half"]),
             # V12.2: HLC overlap preference retired (15 Dec 2026).
             first_pref=None, last_pref=None,
+            # V12.4 (20 Dec 2026): outside HLC, a non-fixed WB70 goes inside the
+            # Meal window whenever this person's day allows it.
+            wb70_window=((rel(meal_start), rel(meal_end)) if (wb70 and fixed_mins is None and pu != "HLC") else None),
         )
         if profile not in relax_cache:
             if fixed_mins is not None:
@@ -583,7 +588,11 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
                     raise ValueError(f"{name} ({item['code']}): fixed WB70 {fixed_clock} cannot fit: {notes}.")
             else:
                 relaxed, notes = profile, []
-                if best_pattern(profile) is None:
+                if profile.wb70_window is not None and best_pattern(profile) is None:
+                    # Meal-window placement is "as far as possible": drop it for this person only.
+                    relaxed = replace(profile, wb70_window=None)
+                    notes = ["WB70 could not be placed inside the Meal window"]
+                if best_pattern(relaxed) is None:
                     raise ValueError(f"{name} ({item['code']}): no feasible five-break layout. Check the break "
                                      "window, inside time limits, meal window, and no-consecutive-Long rule.")
             relax_cache[profile] = (relaxed, notes)
@@ -668,6 +677,10 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
             raise RuntimeError(f"Break-window validation failure for {mod['Name']}")
         if mod["WB70PriorityMode"] == "strict" and any(a >= 90 - 0.01 and b >= 90 - 0.01 for a, b in zip(gaps, gaps[1:])):
             raise RuntimeError(f"Consecutive Long inside times for {mod['Name']}")
+        if mod["Profile"].wb70_window is not None:
+            w70 = next(b for b in seq if b["Resource"] == "WB70")
+            if w70["Start"] < meal_start or w70["Finish"] > meal_end:
+                raise RuntimeError(f"WB70 Meal-window validation failure for {mod['Name']}")
 
     if len(tickets) >= 2:
         ticket_names = {m["Name"] for m in tickets}
@@ -708,7 +721,10 @@ def compute_breaks_v12(selected_date, pu, code, chosen_rows, rule, neighbor=None
         "wb70_priority_overrides": [m["Name"] for m in moderators if m["WB70PriorityMode"] != "strict"],
         "relaxations": [{"Moderator": m["Name"], "Fixed WB70": m["FixedWB70Start"].strftime("%H:%M") if m["FixedWB70Start"] else "",
                          "What was relaxed (this person only)": "; ".join(m["Relaxation"])}
-                        for m in moderators if m["Relaxation"]],
+                        for m in moderators if m["Relaxation"] and m["FixedWB70Start"] is not None],
+        "wb70_meal_window_missed": [m["Name"] for m in moderators
+                                    if m["FixedWB70Start"] is None and "WB70 could not be placed inside the Meal window" in m["Relaxation"]],
+        "wb70_in_meal_window": sum(1 for m in moderators if m["Profile"].wb70_window is not None),
         "overlap_preference_missed": sorted(set(overlap_missed)),
         "wb70_ticket_coverage_exception": any(ticket_forced_override),
         "generated_at": datetime.now().isoformat(timespec="seconds"),

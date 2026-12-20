@@ -1,4 +1,23 @@
-# Live Break Planner V12.3 — HLC inside time back to 45–105
+# Live Break Planner V12.4 — WB70 in the Meal window (non-HLC), new WB70 file checked
+
+Update on V12.3.
+
+## Changes
+1. **Outside HLC (Agent, OnCall, KU, AZ), a non-fixed WB70 is placed inside the Meal window**
+   (Morning 12:00–14:30, Mid 17:00–21:00 — and still ending by 19:30 as before — Night 02:00–05:00)
+   whenever that person's break rules allow it. If they don't, only that person's WB70 is placed freely and
+   the plan lists them. Fixed WB70s (Team Meetings) never move. HLC is unchanged.
+2. **Weekly WB70 file (21–26 Dec format)** — per-PU sheets, dates on row 4, three columns per day
+   (shift / moderator / start or "40 dk"). The current reader already reads it: all 206 entries match an
+   independent read cell by cell (HLC 122, AZ 30, OnCall 25, Agent 21, KU 8; durations 40 and 60 read).
+   Hardened: the date row is now searched in rows 1–10, so an added/removed title row no longer breaks uploads.
+
+Files changed: `optimizer_v12.py`, `planning_core.py`, `app.py`, `wb70.py`; version bump in the rest; new `test_v12_4.py`.
+Upload **all** files, then **Reboot app**; the sidebar must show **V12.4**.
+
+---
+
+# Previous release: V12.3 — HLC inside time back to 45–105
 
 Update on V12.2. One change: HLC default inside time is **45–105 min** again (60–90 caused too many
 breaks at the same time). HLC break windows stay the same as all other PUs (Morning 08:30–15:30,

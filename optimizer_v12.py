@@ -32,7 +32,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
-MODULE_VERSION = "12.3"
+MODULE_VERSION = "12.4"
 STEP = 5
 ABS_MIN_INSIDE = 45          # nobody works less than 45 min between breaks, ever
 LONG_INSIDE = 90             # an inside stretch >= 90 min is "Long"
@@ -65,6 +65,9 @@ class Profile:
     first_pref: tuple | None = None   # soft: first break should START in [lo, hi]
     last_pref: tuple | None = None    # soft: last break should lie within [lo, hi]
     long_mode: str = "strict"         # strict | neighbor | all (fixed WB70 only)
+    # V12.4: a non-fixed WB70 must lie fully inside this window (minutes from
+    # shift start), e.g. the Meal window for non-HLC PUs. None = anywhere.
+    wb70_window: tuple | None = None
 
 
 def _orders(counts):
@@ -122,6 +125,8 @@ def best_pattern(p: Profile, slot_cost=None, offset=0):
         elif b_type == "WB70" and not p.allow_wb70_second_half:
             latest = int(math.floor((p.total / 2.0 - dur["WB70"]) / STEP))
             ok &= s <= latest
+        if b_type == "WB70" and p.fixed_wb70 is None and p.wb70_window is not None:
+            ok &= (s * STEP >= p.wb70_window[0]) & (s * STEP + dur["WB70"] <= p.wb70_window[1])
         if b_type == "Meal" and not meal_exception:
             ok &= (s * STEP >= p.meal_start) & (s * STEP + dur["Meal"] <= p.meal_end)
         cost[s[ok]] = vals[ok]

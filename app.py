@@ -60,7 +60,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.3"
+APP_VERSION = "12.4"
 # The Lark Base TSV/clipboard export is embedded here intentionally.
 # It remains functional even when an older lark_base_export.py exists in GitHub.
 # No Lark API calls, no person lookup, and no server-side clipboard.
@@ -742,6 +742,11 @@ def display_generated(payload):
         st.caption(f"V12 headcount engine: every 5 minutes as many moderators as possible work the queue. Fixed WB70 (Team Meeting) "
                    f"never moves; if it cannot fit, only that person's limits are relaxed and nobody works less than {ABS_MIN_INSIDE} minutes "
                    "between breaks. Only anonymous break counts are saved for the next shift's planner.")
+        if payload.get("wb70_in_meal_window") or payload.get("wb70_meal_window_missed"):
+            st.caption(f"WB70 inside the Meal window: {payload.get('wb70_in_meal_window', 0)} moderator(s) (non-fixed WB70, all PUs except HLC).")
+        if payload.get("wb70_meal_window_missed"):
+            st.info("WB70 could not be placed inside the Meal window for: " + ", ".join(payload["wb70_meal_window_missed"])
+                    + ". Their WB70 was placed where their break rules allow.")
         if payload.get("relaxations"):
             st.warning("Fixed WB70 (Team Meeting) did not fit the rules for these moderators; their limits were relaxed:")
             st.dataframe(pd.DataFrame(payload["relaxations"]), width="stretch", hide_index=True)
