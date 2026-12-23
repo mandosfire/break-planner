@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import milp, LinearConstraint, Bounds
 import scipy.sparse as sp
 
-MODULE_VERSION="12.9"  # app.py refuses to run with mismatched module versions
+MODULE_VERSION="12.11"  # app.py refuses to run with mismatched module versions
 TIME_STEP=5
 BREAK_TYPES=["Short","Meal","WB20","WB70"]
 MAX_PATTERNS_PER_PROFILE=300

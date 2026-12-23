@@ -32,7 +32,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
-MODULE_VERSION = "12.9"
+MODULE_VERSION = "12.11"
 STEP = 5
 ABS_MIN_INSIDE = 45          # nobody works less than 45 min between breaks, ever
 LONG_INSIDE = 90             # an inside stretch >= 90 min is "Long"

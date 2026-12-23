@@ -28,7 +28,7 @@ import re
 
 from roster import normalize_name
 
-MODULE_VERSION = "12.9"
+MODULE_VERSION = "12.11"
 
 BW_LABELS = {
     "Short": "Short break",
@@ -318,8 +318,9 @@ def fill_activity_template(content, payloads, keep_placeholder=()):
                                "notes": notes, "oncall": sorted(oncall, key=normalize_name)}
 
 
-def export_file_name(template_name, iso_date):
-    """BW's own naming for a one-day file: 2026.12.24-2026.12.24_activity_template_<id>.xlsx"""
-    day = f"{date.fromisoformat(iso_date):%Y.%m.%d}"
-    match = re.search(r"\d{4}\.\d\d\.\d\d-\d{4}\.\d\d\.\d\d(_activity_template.*\.xlsx)$", template_name)
-    return f"{day}-{day}{match.group(1)}" if match else template_name
+def export_file_name(template_name, iso_date, *labels):
+    """BW's one-day file name plus PU and shift, e.g. 2026.12.24-2026.12.24_activity_template_77_AZ_Mid.xlsx."""
+    day = f"{date.fromisoformat(str(iso_date)):%Y.%m.%d}"
+    number = re.search(r"activity_template_(\d+)", str(template_name))
+    return "_".join([f"{day}-{day}_activity_template"] + ([number.group(1)] if number else [])
+                    + [str(label) for label in labels if label]) + ".xlsx"

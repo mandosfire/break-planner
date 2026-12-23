@@ -148,11 +148,13 @@ assert report["oncall"] == [] and report["filled"] == ["Hlc Person"]
 _, report = ax.fill_activity_template(rm_file, [one, dict(two, schedule=one["schedule"])])
 assert len(report["filled"]) == 1 and "twice" in report["problems"][0]["Problem"]
 assert ax.export_file_name("2026.12.21-2027.01.03_activity_template_77.xlsx", "2026-12-24") == "2026.12.24-2026.12.24_activity_template_77.xlsx"
+assert ax.export_file_name("2026.12.21-2027.01.03_activity_template_77 (1).xlsx", "2026-12-24", "AZ", "Mid") == "2026.12.24-2026.12.24_activity_template_77_AZ_Mid.xlsx"
 print("PASS Live Oncall shift for RM/OnCall people in the Oncall PU only; several PUs in one file; one-day file name")
 
 app, exports = Path("app.py").read_text(encoding="utf-8"), Path("exports.py").read_text(encoding="utf-8")
 assert "generate_wfm" not in app + exports and "WFM planned shift record" not in app
 assert 'st.download_button("Activity Export"' in app
+assert "activity_plans" not in app and "PUs in this file" not in app             # V12.10: only the plan on screen
 assert "lark" not in (app + exports).lower() and "clipboard" not in app      # V12.9
 print("PASS WFM and Lark Base exports removed; Activity Export button present")
 print("ALL V12.5 TESTS PASSED")

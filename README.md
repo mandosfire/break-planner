@@ -1,4 +1,24 @@
-# Live Break Planner V12.9 — Lark Base Export removed
+# Live Break Planner V12.11 — PU and shift in the Activity Export file name
+
+The file name ends with the PU and shift, e.g. `2026.12.24-2026.12.24_activity_template_<number>_AZ_Mid.xlsx`. BW accepted a file
+with such an added ending (user test, 24 Dec 2026). File contents are unchanged.
+
+Files changed: `app.py`, `activity_export.py`, `test_v12_5.py`; version bump in the rest. Upload **all** files, then **Reboot app**; the
+sidebar must show **V12.11**. Includes everything in V12.7 to V12.10.
+
+---
+
+# Previous release: V12.10 — Activity Export: only the last generated plan
+
+Activity Export now contains only the plan on screen, i.e. the last one generated (one PU, one shift). PUs generated earlier in
+the same browser session are no longer collected or offered. WB70 (fixed or not) stays "Individual growth" in BW.
+
+Files changed: `app.py`, `test_v12_5.py`; version bump in the rest. Upload **all** files, then **Reboot app**; the sidebar must
+show **V12.10**. Includes everything in V12.7, V12.8 and V12.9.
+
+---
+
+# Previous release: V12.9 — Lark Base Export removed
 
 The Lark Base Export section, its copy button and all code behind it are gone. Activity Export (BW), PNGs, heatmap, break
 times CSV, break rules and stored data are unchanged. The plan's internal ID is still used by the site but no longer shown.
@@ -32,7 +52,7 @@ Changes:
 1. People planned in the **Oncall** PU (RM/ONCALL departments) whose template shift is still the placeholder are written with
    their Live Oncall shift, hours and Duty ID. The TL can remove people who will not be moved.
 2. The file contains **only the moderators of the exported plans** (about 40-60 rows), named like BW's one-day file.
-3. **All PUs of a shift in one file**: PUs generated in the same browser session for the same date and shift are combined
+3. (Removed in V12.10) **All PUs of a shift in one file**: PUs generated in the same browser session for the same date and shift are combined
    (selection on screen).
 4. A template covering several weeks can be stored; the best match for the plan is picked automatically.
 

@@ -64,7 +64,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.9"
+APP_VERSION = "12.11"
 EMAIL_PATTERN = re.compile(r"^[^\s@\t\r\n]+@[^\s@\t\r\n]+\.[^\s@\t\r\n]+$")
 
 
@@ -664,23 +664,15 @@ def bw_template_management():
 
 
 def render_activity_export(payload):
-    """V12.5+: breaks in BW's activity template; all PUs of the shift in one file."""
+    """V12.5+: the plan on screen (the last one generated) in BW's activity template."""
     st.markdown("#### Activity Export")
-    ready = st.session_state.get("activity_plans", {}).get((payload["date"], payload["shift_code"]), {})
-    plans = {**ready, payload["pu"]: payload}
-    if len(plans) > 1:
-        chosen = st.multiselect("PUs in this file", list(plans), default=list(plans),
-                                key=f"activity_pus_{payload['date']}_{payload['shift_code']}_{'_'.join(plans)}",
-                                help="Plans generated in this browser session for the same date and shift.")
-        plans = {p: plans[p] for p in chosen} or {payload["pu"]: payload}
-    selected = list(plans.values())
     plan_date = str(payload["date"])
     upload_area = st.container()
     # The file for this date with most of these people; the newest one on a tie (a file may hold only some departments).
     covering = [t for t in available_bw_templates() if plan_date in t["dates"]]
-    choice_key = (tuple(p.get("batch_id") for p in selected), tuple(t["uploaded_at"] for t in covering))
+    choice_key = (payload.get("batch_id"), tuple(t["uploaded_at"] for t in covering))
     if st.session_state.get("bw_template_choice", (None, None))[0] != choice_key:
-        emails = {str(b.get("Email", "") or "").strip().lower() for p in selected for b in p["schedule"]}
+        emails = {str(b.get("Email", "") or "").strip().lower() for b in payload["schedule"]}
         st.session_state["bw_template_choice"] = (choice_key, max(
             range(len(covering)), key=lambda n: (len(emails & template_emails(covering[n]["content"], plan_date)), -n), default=0))
     template = covering[st.session_state["bw_template_choice"][1]] if covering else None
@@ -690,15 +682,15 @@ def render_activity_export(payload):
                    "all departments) and upload it here once; it is saved for all TLs.")
     else:
         try:
-            filled, report = fill_activity_template(template["content"], selected)
+            filled, report = fill_activity_template(template["content"], payload)
             if report["oncall"]:
                 people = report["oncall"]
                 live = st.multiselect("RM/OnCall: written with their Live Oncall shift", people, default=people,
-                                      key="activity_oncall_" + "_".join(str(p.get("batch_id")) for p in selected),
+                                      key=f"activity_oncall_{payload.get('batch_id')}",
                                       help="Their shift in the template is still the placeholder. Remove anyone who will NOT be moved to a "
                                            "Live Oncall shift in BW. The Roster ID is the same either way.")
                 if set(live) != set(people):
-                    filled, report = fill_activity_template(template["content"], selected, keep_placeholder=set(people) - set(live))
+                    filled, report = fill_activity_template(template["content"], payload, keep_placeholder=set(people) - set(live))
         except Exception as exc:
             st.error(f"The BW template could not be filled: {exc}")
         else:
@@ -708,11 +700,12 @@ def render_activity_export(payload):
                            "in BW, upload a new template; otherwise enter their breaks in BW manually:")
                 st.dataframe(pd.DataFrame(report["problems"]), width="stretch", hide_index=True)
             else:
-                st.success(f"All {total} moderators are in the file ({', '.join(plans)}).")
+                st.success(f"All {total} {payload['pu']} moderators are in the file.")
             for note in report["notes"]:
                 st.caption(note)
     st.download_button("Activity Export", data=filled or b"",
-                       file_name=export_file_name(template["file_name"], plan_date) if template else "activity_template.xlsx",
+                       file_name=export_file_name(template["file_name"], plan_date, payload["pu"],
+                                                  GROUP_NAMES.get(group_code_of(payload["shift_code"]), payload["shift_code"])) if template else "activity_template.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary", disabled=filled is None, key="activity_export_button")
     if template:
@@ -980,10 +973,6 @@ def break_planner():
                 # V11.4.9: show the generation time in Istanbul time (server is UTC).
                 payload["generated_at"]=istanbul_now().isoformat(timespec="seconds")
                 st.session_state["generated_payload"]=payload
-                # V12.7: collect the PUs of one shift for a single BW file.
-                activity_plans = st.session_state.setdefault("activity_plans", {})
-                activity_plans.setdefault((payload["date"], payload["shift_code"]), {})[pu] = {
-                    k: payload[k] for k in ("date", "pu", "shift_code", "batch_id", "schedule")}
                 st.session_state.pop("result_exports",None)
             if payload.get("engine") == "v12":
                 # V12: save ONLY anonymous 5-minute break counts for the next shift's planner.
