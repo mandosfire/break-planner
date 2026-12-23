@@ -27,7 +27,7 @@ from roster import (
     load_roster, normalize_name, parse_shift_code, parse_workbook,
     person_identity, publish_roster, read_excel_date, restore_roster_version,
     shift_label, validate_roster, list_roster_versions,
-    save_break_load, load_break_loads,
+    save_break_load, load_break_loads, save_bw_template, load_bw_templates,
 )
 from wb70 import (
     parse_wb70_workbook, load_wb70_plan, publish_wb70_plan,
@@ -52,7 +52,7 @@ import optimizer_v12 as _optimizer_v12_module
 import planning_core as _planning_core_module
 try:
     import activity_export as _activity_module
-    from activity_export import ActivityTemplateError, fill_activity_template
+    from activity_export import ActivityTemplateError, export_file_name, fill_activity_template, template_emails, template_summary
 except ImportError:  # reported clearly by the module-version guard below
     _activity_module = None
 try:
@@ -65,7 +65,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.5"
+APP_VERSION = "12.7"
 # The Lark Base TSV/clipboard export is embedded here intentionally.
 # It remains functional even when an older lark_base_export.py exists in GitHub.
 # No Lark API calls, no person lookup, and no server-side clipboard.
@@ -359,7 +359,7 @@ def access_gate():
 access_gate()
 
 st.sidebar.title("LIVE BREAK PLANNER")
-page=st.sidebar.radio("Workspace",["Break Planner","Shift Schedule Management","Weekly WB70 Upload","Storage & Help"],index=0)
+page=st.sidebar.radio("Workspace",["Break Planner","Shift Schedule Management","Weekly WB70 Upload","BW Activity Template","Storage & Help"],index=0)
 st.sidebar.caption(f"V{APP_VERSION} · Roster-driven · Break plans are never uploaded to the site")
 
 
@@ -385,6 +385,12 @@ def cached_wb70_versions():
 @st.cache_data(ttl=300, show_spinner=False)
 def cached_connection_check():
     return connection_check()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_bw_templates():
+    """V12.6: BW activity templates shared by all TLs, newest first."""
+    return load_bw_templates()
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -422,6 +428,7 @@ def purge_caches():
     cached_connection_check.clear()
     cached_roster_issues.clear()
     cached_break_loads.clear()
+    cached_bw_templates.clear()
 
 
 def apply_draft_subset(all_rows,original_subset,edited):
@@ -843,38 +850,135 @@ def display_generated(payload):
 
 
 
+def bw_dates_label(dates):
+    days = sorted(date.fromisoformat(d) for d in dates)
+    return f"{days[0]:%d %b}" if len(days) == 1 else f"{days[0]:%d %b} – {days[-1]:%d %b}"
+
+
+def render_bw_template_upload(key):
+    """V12.6: one upload, shared by every TL through the private Google Sheet.
+
+    Returns True when a new template was accepted in this run.
+    """
+    uploaded = st.file_uploader("BW activity template (.xlsx)", type=["xlsx"], key=key)
+    if uploaded is None:
+        return False
+    content = uploaded.getvalue()
+    digest = hashlib.sha256(content).hexdigest()
+    if st.session_state.get("bw_template_saved") == digest:
+        return False
+    try:
+        people, dates = template_summary(content)
+    except ActivityTemplateError as exc:
+        st.error(str(exc))
+        return False
+    st.session_state["bw_template_saved"] = digest      # handled once, also when saving fails
+    try:
+        with st.spinner("Saving the BW template for all TLs..."):
+            save_bw_template(uploaded.name, content, dates, istanbul_now().isoformat(timespec="seconds"))
+    except Exception as exc:
+        # Still usable in this browser session.
+        st.session_state["bw_template_local"] = {"file_name": uploaded.name, "dates": dates, "content": content,
+                                                 "uploaded_at": istanbul_now().isoformat(timespec="seconds"),
+                                                 "error": str(exc)}
+        return True
+    st.session_state.pop("bw_template_local", None)
+    cached_bw_templates.clear()
+    st.success(f"Saved for all TLs: {bw_dates_label(dates)}, {people} moderators.")
+    return True
+
+
+def available_bw_templates():
+    local = st.session_state.get("bw_template_local")
+    if local:
+        st.error(f"The uploaded template could not be saved for the other TLs ({local['error']}). It works in this browser session only.")
+    try:
+        shared = cached_bw_templates()
+    except Exception as exc:
+        shared = []
+        st.warning(f"Saved BW templates could not be read: {exc}")
+    return ([local] if local else []) + shared
+
+
+def bw_template_management():
+    st.title("BW Activity Template")
+    st.markdown("Upload the empty activity template from BW **once for one or two weeks**: in BW choose the full date range and "
+                "**all LIVE departments**, download the template and drop it here. Every TL can then use **Activity Export** "
+                "with one click. BW creates a new Roster ID for each person and day, so the site cannot make these IDs itself.")
+    render_bw_template_upload("bw_template_page")
+    templates = available_bw_templates()
+    if templates:
+        st.markdown("#### Saved templates")
+        st.dataframe(pd.DataFrame([{"Dates": bw_dates_label(t["dates"]), "Uploaded": t["uploaded_at"][:16].replace("T", " "),
+                                    "File": t["file_name"]} for t in templates]), width="stretch", hide_index=True)
+    else:
+        st.info("No BW template is saved yet.")
+    st.caption("Roster IDs stay valid when a shift changes. Upload again only when Activity Export lists people whose shift changed or who are new.")
+
+
 def render_activity_export(payload):
-    """V12.5: fill the BW activity template of the plan's date with this plan's breaks."""
-    day_text = f"{date.fromisoformat(str(payload['date'])):%Y.%m.%d}"
+    """V12.5–12.7: breaks in BW's activity template; all PUs of the shift in one file."""
     st.markdown("#### Activity Export")
-    st.caption(f"Download the empty activity template for {day_text} from BW and upload it here once; it is reused for "
-               "other shifts and PUs of the same date in this session. Only the Status & Time cells of this plan's "
-               "moderators are filled. In BW, a filled cell replaces that person's existing activities for the shift.")
-    uploaded = st.file_uploader(f"BW activity template ({day_text})", type=["xlsx"], key="bw_activity_template")
-    if uploaded is not None:
-        st.session_state["bw_template_file"] = (uploaded.name, uploaded.getvalue())
-    stored = st.session_state.get("bw_template_file")
+    ready = st.session_state.get("activity_plans", {}).get((payload["date"], payload["shift_code"]), {})
+    plans = {**ready, payload["pu"]: payload}
+    if len(plans) > 1:
+        chosen = st.multiselect("PUs in this file", list(plans), default=list(plans),
+                                key=f"activity_pus_{payload['date']}_{payload['shift_code']}_{'_'.join(plans)}",
+                                help="Plans generated in this browser session for the same date and shift.")
+        plans = {p: plans[p] for p in chosen} or {payload["pu"]: payload}
+    selected = list(plans.values())
+    plan_date = str(payload["date"])
+    upload_area = st.container()
+    # The file for this date with most of these people; the newest one on a tie (a file may hold only some departments).
+    covering = [t for t in available_bw_templates() if plan_date in t["dates"]]
+    choice_key = (tuple(p.get("batch_id") for p in selected), tuple(t["uploaded_at"] for t in covering))
+    if st.session_state.get("bw_template_choice", (None, None))[0] != choice_key:
+        emails = {str(b.get("Email", "") or "").strip().lower() for p in selected for b in p["schedule"]}
+        st.session_state["bw_template_choice"] = (choice_key, max(
+            range(len(covering)), key=lambda n: (len(emails & template_emails(covering[n]["content"], plan_date)), -n), default=0))
+    template = covering[st.session_state["bw_template_choice"][1]] if covering else None
     filled = None
-    if stored:
+    if template is None:
+        st.warning(f"No BW template is saved for {date.fromisoformat(plan_date):%d %b}. Download it from BW (ideally the whole week, "
+                   "all departments) and upload it here once; it is saved for all TLs.")
+    else:
         try:
-            filled, report = fill_activity_template(stored[1], payload)
-        except ActivityTemplateError as exc:
-            st.error(str(exc))
+            filled, report = fill_activity_template(template["content"], selected)
+            if report["oncall"]:
+                people = report["oncall"]
+                live = st.multiselect("RM/OnCall: written with their Live Oncall shift", people, default=people,
+                                      key="activity_oncall_" + "_".join(str(p.get("batch_id")) for p in selected),
+                                      help="Their shift in the template is still the placeholder. Remove anyone who will NOT be moved to a "
+                                           "Live Oncall shift in BW. The Roster ID is the same either way.")
+                if set(live) != set(people):
+                    filled, report = fill_activity_template(template["content"], selected, keep_placeholder=set(people) - set(live))
         except Exception as exc:
             st.error(f"The BW template could not be filled: {exc}")
         else:
             total = len(report["filled"]) + len(report["problems"])
             if report["problems"]:
-                st.warning(f"{len(report['problems'])} of {total} moderators could NOT be written to the file. "
-                           "Enter their breaks in BW manually, or correct their shift in BW and download a new template:")
+                st.warning(f"{len(report['problems'])} of {total} moderators could NOT be written to the file. If their shift changed "
+                           "in BW, upload a new template; otherwise enter their breaks in BW manually:")
                 st.dataframe(pd.DataFrame(report["problems"]), width="stretch", hide_index=True)
             else:
-                st.success(f"All {total} moderators are filled in {stored[0]}.")
+                st.success(f"All {total} moderators are in the file ({', '.join(plans)}).")
             for note in report["notes"]:
                 st.caption(note)
-    st.download_button("Activity Export", data=filled or b"", file_name=stored[0] if stored else "activity_template.xlsx",
+    st.download_button("Activity Export", data=filled or b"",
+                       file_name=export_file_name(template["file_name"], plan_date) if template else "activity_template.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary", disabled=filled is None, key="activity_export_button")
+    if template:
+        st.caption(f"BW template: {bw_dates_label(template['dates'])}, uploaded {template['uploaded_at'][:16].replace('T', ' ')}. "
+                   "In BW, a filled cell replaces that person's existing activities for the shift.")
+    with upload_area:
+        if template is None:
+            changed = render_bw_template_upload("bw_template_export")
+        else:
+            with st.expander("Upload a newer BW template", expanded=False):
+                changed = render_bw_template_upload("bw_template_export")
+    if changed:
+        st.rerun()
 
 
 def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manual_rows, allowed_codes):
@@ -1135,6 +1239,10 @@ def break_planner():
                 # V11.4.9: show the generation time in Istanbul time (server is UTC).
                 payload["generated_at"]=istanbul_now().isoformat(timespec="seconds")
                 st.session_state["generated_payload"]=payload
+                # V12.7: collect the PUs of one shift for a single BW file.
+                activity_plans = st.session_state.setdefault("activity_plans", {})
+                activity_plans.setdefault((payload["date"], payload["shift_code"]), {})[pu] = {
+                    k: payload[k] for k in ("date", "pu", "shift_code", "batch_id", "schedule")}
                 st.session_state.pop("result_exports",None)
             if payload.get("engine") == "v12":
                 # V12: save ONLY anonymous 5-minute break counts for the next shift's planner.
@@ -1165,14 +1273,14 @@ def break_planner():
 
 def storage_help():
     st.title("Storage & Setup")
-    st.markdown("**Only the shared shift roster and published weekly WB70 assignments are stored centrally.** Ticket/WB70 per-plan overrides, break plans and images are never stored.")
+    st.markdown("**Only the shared shift roster, published weekly WB70 assignments, the empty BW activity template and anonymous break counts are stored centrally.** Ticket/WB70 per-plan overrides, break plans and images are never stored.")
     try:
         title=cached_connection_check()
         st.success(f"Connected to private Google Sheet: {title}")
     except Exception as exc:
         st.error(f"Google Sheets not connected: {exc}")
     st.markdown("### Setup")
-    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Copy for Lark Base**. Use **Activity Export** to fill the BW activity template of that date.")
+    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Copy for Lark Base**. Upload BW's activity template once a week on **BW Activity Template**; **Activity Export** then gives the filled file.")
     st.info("Security: A shared roster includes employee information. Set `access_password` in [break_planner] or use your organization's restricted Streamlit access. Only share the app with authorized WFM/leadership staff.")
     st.code('''[break_planner]\nspreadsheet_id = "YOUR_SHEET_ID"\naccess_password = "A_STRONG_TEAM_ACCESS_PASSWORD"\n\n[gcp_service_account]\n# Keep your existing JSON credential keys from V10 exactly as before.''',language="toml")
     st.markdown("### Permanent cutoff and PU mapping")
@@ -1184,5 +1292,6 @@ def storage_help():
 
 if page=="Shift Schedule Management":schedule_management()
 elif page=="Weekly WB70 Upload":weekly_wb70_management()
+elif page=="BW Activity Template":bw_template_management()
 elif page=="Storage & Help":storage_help()
 else:break_planner()

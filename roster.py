@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+import base64
 import random as _random
 import time as _time
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
-MODULE_VERSION = "12.5"  # app.py refuses to run with mismatched module versions
+MODULE_VERSION = "12.7"  # app.py refuses to run with mismatched module versions
 FLOOR_DATE = date(2026, 11, 4)
 PU_SHEETS = {
     "BD Shifts Live Agents": "Agent",
@@ -635,3 +636,72 @@ def load_break_loads():
     if values[0][:len(BREAKLOAD_HEADERS)] != BREAKLOAD_HEADERS:
         raise RuntimeError(f"Worksheet 'BreakLoad' has unexpected columns. Expected {BREAKLOAD_HEADERS}.")
     return [dict(zip(BREAKLOAD_HEADERS, row + [""] * (len(BREAKLOAD_HEADERS) - len(row)))) for row in values[1:]]
+
+
+# --------------------------------------------------------------------------
+# V12.6: shared BW activity templates. BW issues a Roster ID per person and day,
+# so the file cannot be generated here; one upload (normally a whole week) is
+# kept in the private sheet and used by every TL. The raw .xlsx is stored
+# unchanged as base64 text, split over cells (Google limit: 50,000 characters).
+# --------------------------------------------------------------------------
+BW_TEMPLATE_HEADERS = ["file_id", "file_name", "uploaded_at", "dates", "part", "parts", "data"]
+BW_TEMPLATE_CHUNK = 45000
+
+
+def _bw_template_values(book):
+    rng = f"'BWTemplate'!A1:{_column_name(len(BW_TEMPLATE_HEADERS))}"
+    try:
+        values = _read_with_backoff(lambda: book.values_get(rng)).get("values", [])
+    except Exception as exc:
+        if _missing_sheet_error(exc):
+            return []
+        raise
+    if values and values[0][:len(BW_TEMPLATE_HEADERS)] != BW_TEMPLATE_HEADERS:
+        raise RuntimeError(f"Worksheet 'BWTemplate' has unexpected columns. Expected {BW_TEMPLATE_HEADERS}.")
+    return values
+
+
+def save_bw_template(file_name, content, dates, uploaded_at):
+    """Store one template for all users, then drop files whose dates have passed.
+
+    Overlapping files are kept: a file may hold only some departments.
+
+    dates: ISO dates covered by the file; uploaded_at: ISO local time.
+    """
+    dates = sorted(set(dates))
+    if not dates:
+        raise ValueError("The BW template contains no dates.")
+    text = base64.b64encode(content).decode("ascii")
+    chunks = [text[i:i + BW_TEMPLATE_CHUNK] for i in range(0, len(text), BW_TEMPLATE_CHUNK)]
+    file_id = uuid.uuid4().hex
+    book = _spreadsheet()
+    tab = _worksheet(book, "BWTemplate", BW_TEMPLATE_HEADERS)
+    tab.append_rows([[file_id, file_name, uploaded_at, ",".join(dates), str(n), str(len(chunks)), chunk]
+                     for n, chunk in enumerate(chunks, 1)], value_input_option="RAW")
+    try:  # housekeeping only: the new file is already safe
+        oldest = (date.fromisoformat(uploaded_at[:10]) - timedelta(days=2)).isoformat()
+        stale = [n for n, row in enumerate(_bw_template_values(book), 1)
+                 if n > 1 and len(row) > 3 and row[0] != file_id and max(row[3].split(",")) < oldest]
+        for n in reversed(stale):
+            tab.delete_rows(n)
+    except Exception:
+        pass
+    return file_id
+
+
+def load_bw_templates():
+    """Complete stored templates, newest first (one values API read)."""
+    files = {}
+    for row in _bw_template_values(_spreadsheet())[1:]:
+        if len(row) < len(BW_TEMPLATE_HEADERS):
+            continue
+        item = files.setdefault(row[0], {"file_name": row[1], "uploaded_at": row[2], "dates": row[3].split(","),
+                                         "parts": int(row[5]), "data": {}})
+        item["data"][int(row[4])] = row[6]
+    result = []
+    for item in files.values():
+        if sorted(item["data"]) == list(range(1, item["parts"] + 1)):
+            chunks = item.pop("data")
+            item["content"] = base64.b64decode("".join(chunks[n] for n in sorted(chunks)))
+            result.append(item)
+    return sorted(result, key=lambda item: item["uploaded_at"], reverse=True)

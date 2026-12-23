@@ -1,4 +1,45 @@
-# Live Break Planner V12.5 — Activity Export for BW (replaces the WFM export)
+# Live Break Planner V12.7 — one lean BW file per shift, Live Oncall shifts handled
+
+Update on V12.6 (weekly BW template, one-click Activity Export). Break rules and optimizer unchanged.
+
+Findings from the real 21 Dec – 3 Jan template (2,901 rows, 207 people) compared with the 22 and 23 Dec files:
+- **Roster ID never changed** in 252 person-days, including 20 whose shift changed. A template stays usable for its whole range.
+- When an RM/OnCall person starts, only Shift, Shift Period and Duty ID change (placeholder -> Live Oncall).
+
+Changes:
+1. People planned in the **Oncall** PU (RM/ONCALL departments) whose template shift is still the placeholder are written with
+   their Live Oncall shift, hours and Duty ID. The TL can remove people who will not be moved.
+2. The file contains **only the moderators of the exported plans** (about 40-60 rows), named like BW's one-day file.
+3. **All PUs of a shift in one file**: PUs generated in the same browser session for the same date and shift are combined
+   (selection on screen).
+4. A template covering several weeks can be stored; the best match for the plan is picked automatically.
+
+Files changed: `app.py`, `activity_export.py`, `test_v12_5.py`; version bump in the rest.
+Upload **all** files, then **Reboot app**; the sidebar must show **V12.7**. V12.5 and V12.6 can be skipped.
+Not verified here: the upload into BW and the real Google Sheet.
+
+---
+
+# Previous release: V12.6 — BW template once a week, Activity Export in one click
+
+Update on V12.5. Break rules, optimizer and the BW cell format are unchanged.
+
+- **New page "BW Activity Template"**: download the empty template from BW for the whole week and all departments, upload it
+  once. It is saved in the private Google Sheet (new tab `BWTemplate`, created automatically) and used by every TL.
+- **Activity Export** needs no upload any more when a saved template covers the plan's date. Only that date's rows are filled.
+- If none covers the date, the TL can upload it right there; it is then saved for everyone.
+- The newest file that contains the PU's people is used. Files are removed two days after their last date.
+- Why a BW file is still needed: BW issues a Roster ID per person and day (none of 45 people had the same ID on 22 and 23 Dec),
+  so the site cannot create it.
+- If shifts change in BW, upload a new template. Moderators whose BW shift no longer contains their breaks are listed, not written.
+
+Files changed: `app.py`, `roster.py`, `activity_export.py`, `test_v12_5.py`; version bump in the rest.
+Upload **all** files, then **Reboot app**; the sidebar must show **V12.6**.
+Not verified here: a multi-day template from BW, the real Google Sheet, and the upload into BW.
+
+---
+
+# Previous release: V12.5 — Activity Export for BW (replaces the WFM export)
 
 Update on V12.4. Break rules, optimizer, Lark Base TSV and stored data are unchanged.
 

@@ -22,7 +22,7 @@ import math
 
 from roster import canonical_shift, normalize_name, parse_shift_code
 
-MODULE_VERSION = "12.5"
+MODULE_VERSION = "12.7"
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 MORNING_CODES = ("0730-1630", "0800-1700", "0900-1800")
 # Planner group code -> wall-clock start of that shift group.

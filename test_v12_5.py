@@ -14,7 +14,7 @@ HEADERS = ["Employee's Name", "Email", "Tenant Id", "Region", "Department", "Ros
            "Shift Date", "Shift", "Shift Period", "Status & Time"]
 
 
-def template(people, day="2026.12.23", drop_empty=False):
+def template(people, day="2026.12.23", drop_empty=False, department="DEP"):
     """BW-like workbook: header on row 5, people from row 6, columns B-L, shared strings with rich text."""
     strings = ["<si><r><t>Time </t></r><r><t>zone</t></r></si>"]
 
@@ -24,7 +24,7 @@ def template(people, day="2026.12.23", drop_empty=False):
     rows = ['<row r="1"></row>', '<row r="4"><c r="B4" t="s"><v>0</v></c></row>',
             '<row r="5">' + "".join(cell(f"{chr(66 + i)}5", h) for i, h in enumerate(HEADERS)) + "</row>"]
     for n, (name, email, shift, period, *status) in enumerate(people, 6):
-        values = [name, email, "1", "Ankara", "DEP", f"70{n}", f"80{n}", day, shift, period, status[0] if status else ""]
+        values = [name, email, "1", "Ankara", department, f"70{n}", f"80{n}", day, shift, period, status[0] if status else ""]
         xml = "".join(cell(f"{chr(66 + i)}{n}", v) for i, v in enumerate(values) if not (drop_empty and i == 10))
         rows.append(f'<row r="{n}" spans="2:12">{xml}{"<c r=%sM%d%s s=%s1%s/>" % (chr(34), n, chr(34), chr(34), chr(34)) if drop_empty else ""}</row>')
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
@@ -59,9 +59,10 @@ for drop_empty in (False, True):                      # as BW generates it / as 
     # exact BW text, chronological, WB70 = Individual growth, after-midnight clock times
     expected = "Short break,00:30-00:45;Meal break,03:05-03:35;Individual growth,05:00-06:10"
     assert status["cagri@x.com"] == expected == status["bw.mail@x.com"], status
-    assert status["rest@x.com"] == "" and "mid@x.com" in status
-    if not drop_empty:
-        assert status["mid@x.com"] == "Drills,14:00-14:30"      # people not written keep their cell
+    # V12.7: only written people are in the file, rows renumbered from 6 without gaps
+    assert set(status) == {"cagri@x.com", "bw.mail@x.com"}
+    assert [p["row"] for p in ax.read_template(result)[0]] == [6, 7]
+    assert [p["roster_id"] for p in ax.read_template(result)[0]] == ["706", "709"]
     assert sorted(report["filled"]) == ["OTHER MAIL", "Çağrı Işık"] and len(report["notes"]) == 1
     assert {p["Moderator"] for p in report["problems"]} == {"Rest Person", "Mid Person", "Nobody"}
     before, after = ZipFile(BytesIO(source)), ZipFile(BytesIO(result))
@@ -77,6 +78,77 @@ for bad, words in ((template(people, day="2026.12.22"), "2026.12.22"), (b"not a 
     else:
         raise AssertionError("unusable template accepted")
 print("PASS template of another date and non-template files rejected with a clear message")
+
+# V12.6: weekly file, shared storage --------------------------------------------
+import base64, sys, types
+import roster
+
+week = template(people[:1] + [("Çağrı Işık", "cagri@x.com", "Night 11", "23:30-10:00")])
+z = ZipFile(BytesIO(week)); two_days = BytesIO()
+with ZipFile(two_days, "w", ZIP_DEFLATED) as w:      # second row becomes 24 Dec
+    for i in z.infolist():
+        data = z.read(i.filename)
+        if i.filename == "xl/sharedStrings.xml":
+            head, _, tail = data.decode().rpartition("2026.12.23"); data = (head + "2026.12.24" + tail).encode()
+        w.writestr(i, data)
+week = two_days.getvalue()
+assert ax.template_summary(week) == (1, ["2026-12-23", "2026-12-24"])
+result, _ = ax.fill_activity_template(week, {"date": "2026-12-23", "schedule": breaks("Çağrı Işık", "cagri@x.com", *NIGHT)})
+assert [(p["date"], bool(p["status"])) for p in ax.read_template(result)[0]] == [("2026.12.23", True)]
+
+
+class Tab:
+    def __init__(self): self.rows = []
+    def row_values(self, i): return self.rows[i - 1] if len(self.rows) >= i else []
+    def update(self, range_name, values): self.rows[0:1] = values
+    def append_rows(self, rows, value_input_option=None):
+        assert value_input_option == "RAW" and all(len(c) <= 50000 for r in rows for c in r); self.rows += [list(r) for r in rows]
+    def delete_rows(self, n): del self.rows[n - 1]
+
+
+class Book:
+    tab = None
+    def worksheet(self, title):
+        if self.tab is None: raise sys.modules["gspread"].WorksheetNotFound
+        return self.tab
+    def add_worksheet(self, title, rows, cols): self.tab = Tab(); return self.tab
+    def values_get(self, rng):
+        if self.tab is None: raise RuntimeError("Unable to parse range: 'BWTemplate'!A1:G")
+        return {"values": [list(r) for r in self.tab.rows]}
+
+
+stub = types.ModuleType("gspread"); stub.WorksheetNotFound = type("WorksheetNotFound", (Exception,), {}); sys.modules["gspread"] = stub
+book = Book(); roster._spreadsheet = lambda: book
+assert roster.load_bw_templates() == []
+big = bytes(range(256)) * 700                                   # needs several cells
+roster.save_bw_template("old.xlsx", big, ["2026-12-14", "2026-12-20"], "2026-12-14T09:00:00")
+roster.save_bw_template("hlc.xlsx", week, ["2026-12-21", "2026-12-27"], "2026-12-21T09:00:00")
+assert [t["file_name"] for t in roster.load_bw_templates()] == ["hlc.xlsx", "old.xlsx"]
+assert roster.load_bw_templates()[1]["content"] == big
+roster.save_bw_template("all.xlsx", big, ["2026-12-21", "2026-12-27"], "2026-12-23T10:00:00")
+assert [t["file_name"] for t in roster.load_bw_templates()] == ["all.xlsx", "hlc.xlsx"]      # expired removed, overlap kept
+book.tab.rows.pop()                                                # a partly written file is ignored
+assert [t["file_name"] for t in roster.load_bw_templates()] == ["hlc.xlsx"]
+print("PASS weekly template: only the plan's date is filled; shared storage is lossless, expired files removed")
+
+# V12.7: RM/OnCall placeholder -> Live Oncall, several PUs in one file ------------
+DAY_BREAKS = [("Short", 17 * 60, 15), ("Meal", 19 * 60, 30)]
+one = {"date": "2026-12-23", "pu": "Oncall", "schedule": breaks("Rm Person", "rm@x.com", *DAY_BREAKS)}
+two = {"date": "2026-12-23", "pu": "HLC", "schedule": breaks("Hlc Person", "hlc@x.com", *DAY_BREAKS)}
+staff = [("Rm Person", "rm@x.com", "MID 11", "13:00-00:00"), ("Hlc Person", "hlc@x.com", "MID 11", "13:00-00:00")]
+rm_file = template(staff, department="LM-LIVE-TR-TR-AGENT-RM")
+row = ax.read_template(ax.fill_activity_template(rm_file, one)[0])[0]
+assert [(p["shift"], p["period"], p["duty"], p["roster_id"]) for p in row] == [("LIVE Oncall/RM MID", "15:00-00:00", "7630762387959808530", "706")]
+row = ax.read_template(ax.fill_activity_template(rm_file, one, keep_placeholder={"Rm Person"})[0])[0]
+assert [(p["shift"], p["duty"]) for p in row] == [("MID 11", "806")]
+result, report = ax.fill_activity_template(template(staff, department="CNX-AGENT-HLC"), [one, two])
+assert [(p["name"], p["shift"]) for p in ax.read_template(result)[0]] == [("Rm Person", "MID 11"), ("Hlc Person", "MID 11")] and not report["oncall"]
+_, report = ax.fill_activity_template(rm_file, two)            # RM department, but planned in another PU
+assert report["oncall"] == [] and report["filled"] == ["Hlc Person"]
+_, report = ax.fill_activity_template(rm_file, [one, dict(two, schedule=one["schedule"])])
+assert len(report["filled"]) == 1 and "twice" in report["problems"][0]["Problem"]
+assert ax.export_file_name("2026.12.21-2027.01.03_activity_template_77.xlsx", "2026-12-24") == "2026.12.24-2026.12.24_activity_template_77.xlsx"
+print("PASS Live Oncall shift for RM/OnCall people in the Oncall PU only; several PUs in one file; one-day file name")
 
 app, exports = Path("app.py").read_text(encoding="utf-8"), Path("exports.py").read_text(encoding="utf-8")
 assert "generate_wfm" not in app + exports and "WFM planned shift record" not in app

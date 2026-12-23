@@ -1,12 +1,12 @@
 """V12.5 Activity Export: fill the ByteWorks (BW) activity template with a plan's breaks.
 
 The BW template is NOT a static form. BW generates it per date, with one row per
-employee and IDs (Roster ID, Duty ID) that belong to that date. So the TL
-uploads the template BW gave for the plan's date, and this module fills only the
+employee and a Roster ID that is unique per person and day. So a template from BW
+(normally one file for the whole week) is uploaded, and this module fills only the
 "Status & Time" cells of the people in the plan.
 
-The workbook is never re-saved by an Excel library: only those cells (and the
-shared-string table they point to) are edited in the raw XML. Every other part
+The workbook is never re-saved by an Excel library: rows and cells are edited in
+the raw XML, rows of other people and dates are left out, and every other part
 of BW's file is copied byte for byte.
 
 Cell format, taken from a filled template (22 Dec 2026):
@@ -28,7 +28,7 @@ import re
 
 from roster import normalize_name
 
-MODULE_VERSION = "12.5"
+MODULE_VERSION = "12.7"
 
 BW_LABELS = {
     "Short": "Short break",
@@ -37,7 +37,16 @@ BW_LABELS = {
     "WB70": "Individual growth",
 }
 SHEET_NAME = "Activity"
-REQUIRED_HEADERS = ("Employee's Name", "Email", "Shift Date", "Shift", "Shift Period", "Status & Time")
+# RM/OnCall people get a normal shift as placeholder; BW changes it to the Live
+# Oncall shift when they start. The Roster ID does not change (checked on 252
+# person-days, 21 Dec 2026 – 3 Jan 2027 template), only shift, period, Duty ID.
+ONCALL_DEPARTMENTS = ("-AGENT-RM", "-AGENT-ONCALL")
+ONCALL_SHIFTS = {
+    "Morning 07:30 11": ("LIVE Oncall/RM Morning 7:30", "07:30-16:30", "7641410046949098000"),
+    "MID 11": ("LIVE Oncall/RM MID", "15:00-00:00", "7630762387959808530"),
+    "Night 11": ("LIVE Oncall/RM Night", "23:30-08:00", "7630745106584257044"),
+}
+REQUIRED_HEADERS = ("Employee's Name", "Email", "Department", "Roster ID", "Duty ID", "Shift Date", "Shift", "Shift Period", "Status & Time")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
@@ -89,7 +98,7 @@ def _read_rows(sheet_xml, strings):
 
 
 def read_template(content):
-    """Return (people rows, sheet path, Status & Time column number)."""
+    """Return (people rows, sheet path, {header: column number})."""
     try:
         archive = ZipFile(BytesIO(content))
         names = set(archive.namelist())
@@ -117,8 +126,30 @@ def read_template(content):
                 "email": cells[columns["Email"]].lower(), "date": cells.get(columns["Shift Date"], ""),
                 "shift": cells.get(columns["Shift"], ""), "period": cells.get(columns["Shift Period"], ""),
                 "status": cells.get(columns["Status & Time"], ""),
+                "department": cells.get(columns["Department"], ""), "roster_id": cells.get(columns["Roster ID"], ""),
+                "duty": cells.get(columns["Duty ID"], ""),
             })
-    return people, path, columns["Status & Time"]
+    return people, path, columns
+
+
+def template_summary(content):
+    """(number of people, ISO dates) of a BW template; raises if it is unusable."""
+    people, _, _ = read_template(content)
+    dates = set()
+    for person in people:
+        try:
+            dates.add(datetime.strptime(person["date"], "%Y.%m.%d").date().isoformat())
+        except ValueError:
+            continue
+    if not dates:
+        raise ActivityTemplateError("The BW template has no employee rows with a Shift Date.")
+    return len({p["email"] for p in people}), sorted(dates)
+
+
+def template_emails(content, iso_date):
+    """Emails that have a row for this date."""
+    day_text = f"{date.fromisoformat(iso_date):%Y.%m.%d}"
+    return {p["email"] for p in read_template(content)[0] if p["date"] == day_text}
 
 
 def _period(day, text):
@@ -163,14 +194,29 @@ def _set_cell(sheet_xml, row_number, column, string_index):
     return sheet_xml[:row_match.start()] + new_row + sheet_xml[row_match.end():]
 
 
-def fill_activity_template(content, payload):
-    """Return (xlsx bytes, report).
+def _oncall_shifts(people):
+    """{placeholder shift: (Live Oncall shift, period, Duty ID)}; IDs seen in the file win."""
+    seen = {p["shift"]: (p["period"], p["duty"]) for p in people if p["duty"]}
+    return {placeholder: (name, *seen.get(name, (period, duty)))
+            for placeholder, (name, period, duty) in ONCALL_SHIFTS.items()}
 
+
+def fill_activity_template(content, payloads, keep_placeholder=()):
+    """Return (xlsx bytes, report) for one plan or several plans of the same date.
+
+    The result holds only the rows that were filled, as BW does when fewer
+    departments are selected; every other person and date is left out.
+    RM/OnCall people planned in the Oncall PU who still have a placeholder shift
+    in the template get their Live Oncall shift, period and Duty ID (Roster ID
+    stays), except the names in keep_placeholder.
     report: filled = names written; problems = [{Moderator, Problem}] not
-    written; notes = people matched by name because the email differs.
+    written; notes = name matches; oncall = names moved to a Live Oncall shift.
     """
-    people, sheet_path, column = read_template(content)
-    plan_day = date.fromisoformat(str(payload["date"]))
+    payloads = [payloads] if isinstance(payloads, dict) else list(payloads)
+    people, sheet_path, columns = read_template(content)
+    if len({str(p["date"]) for p in payloads}) != 1:
+        raise ActivityTemplateError("Plans of different dates cannot be exported together.")
+    plan_day = date.fromisoformat(str(payloads[0]["date"]))
     day_text = f"{plan_day:%Y.%m.%d}"
     today = [p for p in people if p["date"] == day_text]
     if not today:
@@ -181,13 +227,15 @@ def fill_activity_template(content, payload):
     for person in today:
         by_email[person["email"]].append(person)
         by_name[normalize_name(person["name"])].append(person)
+    oncall_shifts = _oncall_shifts(people)
 
     plan = defaultdict(list)
-    for b in payload["schedule"]:
-        plan[(b["Name"], str(b.get("Email", "") or "").strip().lower())].append(b)
+    for payload in payloads:
+        for b in payload["schedule"]:
+            plan[(b["Name"], str(b.get("Email", "") or "").strip().lower(), payload.get("pu", ""))].append(b)
 
-    writes, problems, notes = {}, [], []
-    for (name, email), breaks in sorted(plan.items(), key=lambda item: normalize_name(item[0][0])):
+    writes, problems, notes, oncall = {}, [], [], []
+    for (name, email, pu), breaks in sorted(plan.items(), key=lambda item: normalize_name(item[0][0])):
         candidates = by_email.get(email, []) if email else []
         if not candidates:
             same_name = by_name.get(normalize_name(name), [])
@@ -200,18 +248,28 @@ def fill_activity_template(content, payload):
         first, last = min(b["Start"] for b in breaks), max(b["Finish"] for b in breaks)
         fitting = []
         for person in candidates:
-            period = _period(plan_day, person["period"])
-            if period and person["shift"].casefold() not in ("rest", "no shift") and period[0] <= first and last <= period[1]:
-                fitting.append((period[1] - period[0], person))
+            changed = None
+            if (pu == "Oncall" and name not in keep_placeholder and person["shift"] in oncall_shifts
+                    and person["department"].upper().endswith(ONCALL_DEPARTMENTS)):
+                changed = oncall_shifts[person["shift"]]
+            for swap in ([changed, None] if changed else [None]):
+                period = _period(plan_day, swap[1] if swap else person["period"])
+                if period and person["roster_id"] and person["period"] != "00:00-23:59" and period[0] <= first and last <= period[1]:
+                    fitting.append((period[1] - period[0], person, swap))
+                    break
         if not fitting:
             seen = ", ".join(f"{p['shift']} {p['period']}" if p["shift"] != p["period"] else p["shift"] for p in candidates)
             problems.append({"Moderator": name, "Problem": f"BW shift is '{seen}', but the breaks are {first:%H:%M}–{last:%H:%M}"})
             continue
-        person = min(fitting, key=lambda item: item[0])[1]
+        _, person, swap = min(fitting, key=lambda item: item[0])
         if person["row"] in writes:
-            problems.append({"Moderator": name, "Problem": "Another moderator in the plan matches the same BW row"})
+            problems.append({"Moderator": name, "Problem": "The same person appears twice in the exported plans"})
             continue
-        writes[person["row"]] = (name, status_text(breaks))
+        cells = {columns["Status & Time"]: status_text(breaks)}
+        if swap:
+            cells.update({columns["Shift"]: swap[0], columns["Shift Period"]: swap[1], columns["Duty ID"]: swap[2]})
+            oncall.append(name)
+        writes[person["row"]] = (name, cells)
     if not writes:
         raise ActivityTemplateError("No moderator in this plan could be filled in the BW template: "
                                     + "; ".join(f"{p['Moderator']} — {p['Problem']}" for p in problems[:5]))
@@ -220,11 +278,29 @@ def fill_activity_template(content, payload):
     sheet_xml = source.read(sheet_path).decode("utf-8")
     strings_xml = source.read("xl/sharedStrings.xml").decode("utf-8")
     next_index = len(re.findall(r"<si\b", strings_xml))
-    added = []
-    for row_number, (_, text) in sorted(writes.items()):
-        sheet_xml = _set_cell(sheet_xml, row_number, column, next_index + len(added))
-        added.append(f"<si><t>{escape(text)}</t></si>")
-    strings_xml = strings_xml.replace("</sst>", "".join(added) + "</sst>")
+    added = {}
+    header_row = min(p["row"] for p in people) - 1
+    kept, new_number = [], header_row
+
+    def rebuild(match):
+        nonlocal new_number
+        number, row_xml = int(match.group(1)), match.group()
+        if number <= header_row:
+            return row_xml
+        if number not in writes:
+            return ""
+        for column, text in writes[number][1].items():
+            index = added.setdefault(text, next_index + len(added))
+            row_xml = _set_cell(row_xml, number, column, index)
+        new_number += 1
+        kept.append(number)
+        return re.sub(rf'(\br="[A-Z]*){number}"', rf'\g<1>{new_number}"', row_xml)
+
+    sheet_xml = re.sub(r'<row\b[^>]*?\br="(\d+)"[^>]*?(?:/>|>.*?</row>)', rebuild, sheet_xml, flags=re.S)
+    if len(kept) != len(writes):
+        raise RuntimeError("Some BW rows could not be written.")
+    sheet_xml = re.sub(r'(<dimension\b[^>]*?\bref="[A-Z]+\d+:[A-Z]+)\d+"', rf'\g<1>{new_number}"', sheet_xml, count=1)
+    strings_xml = strings_xml.replace("</sst>", "".join(f"<si><t>{escape(text)}</t></si>" for text in added) + "</sst>")
     head_end = strings_xml.index(">", strings_xml.index("<sst")) + 1
     head = re.sub(r'\buniqueCount="\d+"', f'uniqueCount="{next_index + len(added)}"', strings_xml[:head_end])
     strings_xml = head + strings_xml[head_end:]
@@ -238,4 +314,12 @@ def fill_activity_template(content, payload):
             elif item.filename == "xl/sharedStrings.xml":
                 data = strings_xml.encode("utf-8")
             target.writestr(item, data, compress_type=item.compress_type)
-    return output.getvalue(), {"filled": [name for name, _ in writes.values()], "problems": problems, "notes": notes}
+    return output.getvalue(), {"filled": [name for name, _ in writes.values()], "problems": problems,
+                               "notes": notes, "oncall": sorted(oncall, key=normalize_name)}
+
+
+def export_file_name(template_name, iso_date):
+    """BW's own naming for a one-day file: 2026.12.24-2026.12.24_activity_template_<id>.xlsx"""
+    day = f"{date.fromisoformat(iso_date):%Y.%m.%d}"
+    match = re.search(r"\d{4}\.\d\d\.\d\d-\d{4}\.\d\d\.\d\d(_activity_template.*\.xlsx)$", template_name)
+    return f"{day}-{day}{match.group(1)}" if match else template_name
