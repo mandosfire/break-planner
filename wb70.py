@@ -14,7 +14,7 @@ import uuid
 from zoneinfo import ZoneInfo
 from roster import (
     FLOOR_DATE, _excel_shared_strings, _excel_sheet_paths, _excel_rows,
-    _spreadsheet, _worksheet, _read_active_snapshot, normalize_name, read_excel_date,
+    _spreadsheet, _worksheet, _read_active_snapshot, display_name, normalize_name, read_excel_date,
 )
 
 WB70_PUS = ('HLC', 'Agent', 'AZ', 'Oncall', 'KU')
@@ -87,7 +87,7 @@ def _parse_assignment_table(archive, paths, strings):
     pus = set()
     for row_num in range(2, max(matrix, default=1) + 1):
         cells = matrix.get(row_num, {})
-        name = str(cells.get('A', '') or '').strip()
+        name = display_name(cells.get('A', ''))
         if not name:
             continue
         pu = str(cells.get('C', '') or '').strip()
@@ -186,7 +186,7 @@ def parse_wb70_workbook(content):
                         shift = str(cells.get(date_col, '')).strip().casefold()
                         if shift in ('morning', 'mid', 'night'):
                             section = shift.capitalize()
-                        name = str(cells.get(name_col, '')).strip()
+                        name = display_name(cells.get(name_col, ''))
                         if not name:
                             continue
                         if not section:

@@ -153,5 +153,6 @@ print("PASS Live Oncall shift for RM/OnCall people in the Oncall PU only; severa
 app, exports = Path("app.py").read_text(encoding="utf-8"), Path("exports.py").read_text(encoding="utf-8")
 assert "generate_wfm" not in app + exports and "WFM planned shift record" not in app
 assert 'st.download_button("Activity Export"' in app
-print("PASS WFM export removed; Activity Export button present")
+assert "lark" not in (app + exports).lower() and "clipboard" not in app      # V12.9
+print("PASS WFM and Lark Base exports removed; Activity Export button present")
 print("ALL V12.5 TESTS PASSED")

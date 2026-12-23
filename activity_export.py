@@ -28,7 +28,7 @@ import re
 
 from roster import normalize_name
 
-MODULE_VERSION = "12.7"
+MODULE_VERSION = "12.9"
 
 BW_LABELS = {
     "Short": "Short break",

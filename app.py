@@ -1,16 +1,15 @@
-"""Lark Break Planner V11 — shared shift-roster driven optimization.
+"""Live Break Planner — shared shift-roster driven optimization.
 - Upload/edit a common versioned Google Sheets roster; no break-plan calendar or saving.
 - Dates earlier than 2026-11-04 are always excluded.
 - Fixed 3 Short + 1 Meal + 1 WB20/WB70; optional Ticket coverage.
-- Export full-PU imagery, break-times CSV, BW activity template, and Lark Base clipboard TSV.
+- Export full-PU imagery, break-times CSV and BW activity template.
 """
 from __future__ import annotations
-from collections import Counter, defaultdict
-from datetime import date, datetime, time, timedelta
+from collections import Counter
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from functools import lru_cache
 from io import BytesIO
-import base64
 import hashlib
 import hmac
 import json
@@ -24,7 +23,7 @@ import streamlit as st
 from roster import (
     FLOOR_DATE, PUS, PU_SHEETS, ROSTER_HEADERS,
     affected_conflicts, canonical_shift, connection_check,
-    load_roster, normalize_name, parse_shift_code, parse_workbook,
+    display_name, load_roster, normalize_name, parse_shift_code, parse_workbook,
     person_identity, publish_roster, read_excel_date, restore_roster_version,
     shift_label, validate_roster, list_roster_versions,
     save_break_load, load_break_loads, save_bw_template, load_bw_templates,
@@ -65,248 +64,14 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.7"
-# The Lark Base TSV/clipboard export is embedded here intentionally.
-# It remains functional even when an older lark_base_export.py exists in GitHub.
-# No Lark API calls, no person lookup, and no server-side clipboard.
-HEADERS = ("Email", "Date", "PU", "Shift", "Break 1", "Break 2",
-           "Break 3", "Break 4", "Break 5", "Batch ID", "Status", "Shift Code")
-EMOJI_LABELS = {"Short": "☕ Short", "Meal": "🍽️ Meal", "WB20": "💙 Wellness", "WB70": "💙 Wellness"}
-MORNING_CODES = frozenset(("0730-1630", "0800-1700", "0900-1800"))
+APP_VERSION = "12.9"
 EMAIL_PATTERN = re.compile(r"^[^\s@\t\r\n]+@[^\s@\t\r\n]+\.[^\s@\t\r\n]+$")
 
 
-class LarkExportError(ValueError):
-    """The generated plan is not safe to paste into Lark Base."""
-
-
 def new_batch_id(selected_date: str, pu: str, shift: str) -> str:
-    """Call once when a plan is generated. Keep the result in its payload."""
+    """Internal ID of one generated plan (image cache, Activity Export, BreakLoad tab)."""
     date_text = date.fromisoformat(str(selected_date)).strftime("%Y%m%d")
     return f"{date_text}-{pu.upper()}-{shift.upper()}-{uuid.uuid4().hex[:12].upper()}"
-
-
-def batch_id_from_payload(payload: dict) -> str:
-    """Stable upgrade path for plans created before `batch_id` existed."""
-    if payload.get("batch_id"):
-        return str(payload["batch_id"])
-    generated_at = str(payload.get("generated_at") or "")
-    if not generated_at:
-        raise LarkExportError("Batch ID bulunamadı. Lütfen planı yeniden oluşturun.")
-    shift = _classify_shift(payload.get("shift_code", ""))
-    identity = "|".join((str(payload.get("date")), str(payload.get("pu")),
-                         str(payload.get("shift_code")), generated_at))
-    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12].upper()
-    return f"{date.fromisoformat(str(payload['date'])).strftime('%Y%m%d')}-{str(payload['pu']).upper()}-{shift.upper()}-{suffix}"
-
-
-def _classify_shift(code: str) -> str:
-    """Whitelist the planner's actual shift groups; never guess a custom shift."""
-    code = str(code or "").strip().upper().replace(" ", "").replace(":", "")
-    if code in MORNING_CODES:
-        return "Morning"
-    if code == "1500-0000":
-        return "Mid"
-    if code == "2330-0800":
-        return "Night"
-    raise LarkExportError(
-        f"'{code or 'unknown'}' vardiyası Morning, Mid veya Night olarak doğrulanamadı. "
-        "Yanlış Lark Base kategorisi oluşturmamak için kopyalama durduruldu."
-    )
-
-
-def _clean_field(value: object, label: str) -> str:
-    text = str(value if value is not None else "").strip()
-    if any(char in text for char in ("\t", "\r", "\n", "\x00")):
-        raise LarkExportError(f"{label} içinde TAB, satır sonu veya geçersiz karakter var.")
-    return text
-
-
-def _break_cell(row: dict, shift_date: date) -> str:
-    kind = row["Resource"]
-    if kind not in EMOJI_LABELS:
-        raise LarkExportError(f"Bilinmeyen mola türü: {kind!r}")
-    start, finish = row.get("Start"), row.get("Finish")
-    if not isinstance(start, datetime) or not isinstance(finish, datetime) or finish <= start:
-        raise LarkExportError("Mola başlangıç veya bitiş zamanı geçersiz.")
-    prefix_start = start.strftime("%d/%m ") if start.date() != shift_date else ""
-    # If the break itself crosses midnight, display both dates explicitly.
-    prefix_end = finish.strftime("%d/%m ") if finish.date() != start.date() else ""
-    return f"{EMOJI_LABELS[kind]} {prefix_start}{start:%H:%M}-{prefix_end}{finish:%H:%M}"
-
-
-def build_lark_base_export(payload: dict) -> tuple[str, list[dict]]:
-    """Return pure TSV (without header/trailing newline) and structured preview.
-
-    Validation is fail-closed: no incomplete or ambiguously identified employee
-    can be included. Unlike CSV, this uses literal TAB and LF delimiters only.
-    """
-    schedule = payload.get("schedule")
-    if not schedule:
-        raise LarkExportError("Oluşturulmuş bir mola planı bulunamadı.")
-    try:
-        selected_date = date.fromisoformat(str(payload["date"]))
-    except (ValueError, TypeError, KeyError) as exc:
-        raise LarkExportError("Planın vardiya başlangıç tarihi geçersiz.") from exc
-    pu = _clean_field(payload.get("pu"), "PU")
-    if pu not in ("HLC", "Agent", "Oncall", "KU", "AZ"):
-        raise LarkExportError(f"Geçersiz PU: {pu!r}")
-    shift = _classify_shift(payload.get("shift_code"))
-    batch_id = _clean_field(batch_id_from_payload(payload), "Batch ID")
-
-    by_name = defaultdict(list)
-    for item in schedule:
-        if is_excluded_moderator(item):
-            raise LarkExportError("Hakan Kaçmaz bu planda bulunuyor. Hariç tutulmuş yeni bir plan oluşturun.")
-        name = _clean_field(item.get("Name"), "Moderator adı")
-        if not name:
-            raise LarkExportError("İsimsiz mola kaydı bulundu.")
-        by_name[name].append(item)
-
-    seen_emails = {}
-    rows = []
-    for name in sorted(by_name, key=str.casefold):
-        # Validate before sorting, otherwise a malformed start string mixed
-        # with datetimes could raise TypeError and crash the Streamlit page.
-        for entry in by_name[name]:
-            start, finish = entry.get("Start"), entry.get("Finish")
-            if not isinstance(start, datetime) or not isinstance(finish, datetime) or finish <= start:
-                raise LarkExportError(f"{name}: mola başlangıç veya bitiş zamanı geçersiz.")
-        breaks = sorted(by_name[name], key=lambda b: (b["Start"], b["Finish"]))
-        if len(breaks) != 5:
-            raise LarkExportError(f"{name}: 5 mola bekleniyor, {len(breaks)} bulundu. Kopyalama durduruldu.")
-        emails = {_clean_field(b.get("Email", ""), f"{name} e-postası").casefold() for b in breaks}
-        if len(emails) != 1 or not next(iter(emails)):
-            raise LarkExportError(f"{name}: e-posta eksik veya molalar arasında farklı e-postalar var.")
-        email = next(iter(emails))
-        if not EMAIL_PATTERN.fullmatch(email):
-            raise LarkExportError(f"{name}: geçersiz roster e-postası '{email}'.")
-        if email in seen_emails:
-            raise LarkExportError(f"Mükerrer e-posta: {email} ({seen_emails[email]} / {name}).")
-        seen_emails[email] = name
-        types = Counter(b.get("Resource") for b in breaks)
-        if types not in (Counter({"Short": 3, "Meal": 1, "WB20": 1}),
-                         Counter({"Short": 3, "Meal": 1, "WB70": 1})):
-            raise LarkExportError(f"{name}: beklenen 3 Short + 1 Meal + 1 Wellness dağılımı bozuk ({dict(types)}).")
-        seen_intervals = set()
-        previous_end = None
-        for b in breaks:
-            start, end = b.get("Start"), b.get("Finish")
-            if not isinstance(start, datetime) or not isinstance(end, datetime) or end <= start:
-                raise LarkExportError(f"{name}: geçersiz mola zamanı.")
-            if previous_end is not None and start < previous_end:
-                raise LarkExportError(f"{name}: çakışan mola kayıtları var.")
-            previous_end = end
-            if (start, end, b["Resource"]) in seen_intervals:
-                raise LarkExportError(f"{name}: mükerrer mola kaydı var.")
-            seen_intervals.add((start, end, b["Resource"]))
-            if b.get("ShiftStart") and isinstance(b["ShiftStart"], datetime) and b["ShiftStart"].date() != selected_date:
-                raise LarkExportError(f"{name}: mola satırındaki vardiya başlangıç tarihi planla uyuşmuyor.")
-        # Take Shift Code from this moderator's own roster-backed break rows,
-        # never from the selected shift group (a Morning plan can mix codes).
-        # Every row must carry the same supported individual code; fail closed
-        # rather than silently filling missing or conflicting information.
-        actual_codes = []
-        for b in breaks:
-            raw_code = _clean_field(b.get("ShiftCode"), f"{name} Shift Code")
-            if not raw_code:
-                raise LarkExportError(f"{name}: gerçek Shift Code eksik. Kopyalama durduruldu.")
-            normalized_code = raw_code.upper().replace(" ", "").replace(":", "")
-            actual_codes.append(normalized_code)
-        if len(set(actual_codes)) != 1:
-            raise LarkExportError(
-                f"{name}: beş mola kaydında çelişen Shift Code değerleri var "
-                f"({', '.join(sorted(set(actual_codes)))}). Kopyalama durduruldu."
-            )
-        actual_code = actual_codes[0]
-        try:
-            actual_shift = _classify_shift(actual_code)
-        except LarkExportError as exc:
-            raise LarkExportError(f"{name}: desteklenmeyen Shift Code '{actual_code}'. Kopyalama durduruldu.") from exc
-        if actual_shift != shift:
-            raise LarkExportError(
-                f"{name}: gerçek Shift Code '{actual_code}' seçili {shift} grubu ile uyuşmuyor."
-            )
-
-        cells = [_break_cell(b, selected_date) for b in breaks]
-        fields = [email, selected_date.isoformat(), pu, shift, *cells, batch_id, "Draft", actual_code]
-        if len(fields) != len(HEADERS):
-            raise AssertionError("Lark Base export schema changed unexpectedly.")
-        fields = [_clean_field(value, f"{name} sütunu {i+1}") for i, value in enumerate(fields)]
-        rows.append(dict(zip(HEADERS, fields)))
-    if not rows:
-        raise LarkExportError("Exporta dahil edilecek moderatör bulunamadı.")
-    tsv = "\n".join("\t".join(row[key] for key in HEADERS) for row in rows)
-    # Structural invariant: exactly 12 columns, one record per moderator.
-    if len(tsv.splitlines()) != len(rows) or any(len(line.split("\t")) != 12 for line in tsv.splitlines()):
-        raise AssertionError("TSV serialization failed 12-column invariant.")
-    return tsv, rows
-
-
-def clipboard_button_html(tsv: str, batch_id: str) -> str:
-    """Browser-only Copy button for st.html(..., unsafe_allow_javascript=True).
-
-    No iframe, no server-side clipboard, no file, and no Lark network calls.
-    Encode the clipboard payload as base64 so it can never inject markup or JS.
-    """
-    encoded = base64.b64encode(tsv.encode("utf-8")).decode("ascii")
-    safe_id = "lark-copy-" + hashlib.sha256(str(batch_id).encode("utf-8")).hexdigest()[:14]
-    button_id = f"{safe_id}-button"
-    status_id = f"{safe_id}-status"
-    return f"""
-<div id="{safe_id}" style="display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:8px 0 14px;">
-  <button id="{button_id}" type="button" style="background:#166534; color:white; border:0; border-radius:9px; padding:12px 20px; font:600 15px system-ui,sans-serif; cursor:pointer;">Copy for Lark Base</button>
-  <span id="{status_id}" role="status" aria-live="polite" style="font:14px system-ui,sans-serif;color:#475569;">Yalnızca tarayıcınızın panosuna kopyalanır.</span>
-</div>
-<script>
-(() => {{
-  const button = document.getElementById({button_id!r});
-  const status = document.getElementById({status_id!r});
-  if (!button || !status || button.dataset.larkBound === 'yes') return;
-  button.dataset.larkBound = 'yes';
-  const bytes = Uint8Array.from(atob({encoded!r}), c => c.charCodeAt(0));
-  const tsv = new TextDecoder('utf-8').decode(bytes);
-  button.addEventListener('click', async () => {{
-    button.disabled = true;
-    status.style.color = '#475569';
-    status.textContent = 'Kopyalanıyor…';
-    let copied = false;
-    let failure = '';
-    try {{
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard API kullanılamıyor');
-      await navigator.clipboard.writeText(tsv);
-      copied = true;
-    }} catch (e) {{
-      failure = e?.message || 'Clipboard erişimi reddedildi';
-      // Legacy fallback runs on the same user click; verify actual copy result.
-      try {{
-        const area = document.createElement('textarea');
-        area.value = tsv;
-        area.setAttribute('readonly', '');
-        area.setAttribute('aria-hidden', 'true');
-        area.style.position = 'fixed';
-        area.style.left = '-9999px';
-        document.body.appendChild(area);
-        area.focus();
-        area.select();
-        copied = document.execCommand('copy') === true;
-        area.remove();
-      }} catch (fallbackError) {{
-        failure = fallbackError?.message || failure;
-      }}
-    }}
-    if (copied) {{
-      status.style.color = '#166534';
-      status.textContent = '✓ Panoya kopyalandı! Lark Base’de ilk boş Email hücresine yapıştırabilirsiniz.';
-    }} else {{
-      status.style.color = '#b91c1c';
-      status.textContent = 'Kopyalama başarısız. Tarayıcının pano iznini kontrol edin: ' + failure;
-    }}
-    button.disabled = false;
-  }});
-}})();
-</script>"""
-
 
 
 st.set_page_config(page_title=f"Live Break Planner · V{APP_VERSION}", page_icon="🗓️",layout="wide")
@@ -441,6 +206,7 @@ def apply_draft_subset(all_rows,original_subset,edited):
         data={k:cell_text(k) for k in ("date","pu","name","email","wd_id","iex_id","shift_code","source_sheet","source_row","record_id")}
         if not data["name"] and not data["shift_code"]:
             continue
+        data["name"]=display_name(data["name"])
         if not data["record_id"]:data["record_id"]=uuid.uuid4().hex
         if not data["source_sheet"]:data["source_sheet"]="Manual correction"
         if not data["source_row"]:data["source_row"]="App"
@@ -724,8 +490,7 @@ def display_generated(payload):
     plan_day = date.fromisoformat(str(payload["date"]))
     st.success(
         f"**Plan for: {payload['pu']} · {plan_day:%d %b %Y} ({plan_day:%A}) · {payload['shift_label']} · "
-        f"{len({b['Name'] for b in payload['schedule']})} moderators** · generated {str(payload.get('generated_at',''))[11:16]} · "
-        f"Batch {payload.get('batch_id','—')}"
+        f"{len({b['Name'] for b in payload['schedule']})} moderators** · generated {str(payload.get('generated_at',''))[11:16]}"
     )
     if payload.get("engine") == "v12":
         info=st.columns(4)
@@ -823,24 +588,6 @@ def display_generated(payload):
         st.dataframe(display,width="stretch",hide_index=True)
         st.download_button("Download break times CSV",data=generate_csv(payload),file_name=name_for("Break_Times",payload,"csv"),mime="text/csv")
     render_activity_export(payload)
-    st.markdown("#### Lark Base Export")
-    try:
-        lark_tsv, lark_rows = build_lark_base_export(payload)
-    except LarkExportError as exc:
-        st.warning(f"Lark Base kopyalama kullanılamıyor: {exc}")
-    else:
-        st.caption(f"{len(lark_rows)} moderatör · 12 sütun · başlıksız TAB-ayrılmış veri · Status: Draft")
-        with st.expander("Lark Base önizlemesi (ilk 3 moderatör)", expanded=False):
-            st.table(pd.DataFrame([{
-                "Email": r["Email"], "Date": r["Date"], "PU": r["PU"],
-                "Shift": r["Shift"], "Break 1": r["Break 1"],
-                "Batch ID": r["Batch ID"], "Status": r["Status"],
-                "Shift Code": r["Shift Code"]
-            } for r in lark_rows[:3]]))
-        st.html(
-            clipboard_button_html(lark_tsv, lark_rows[0]["Batch ID"]),
-            unsafe_allow_javascript=True,
-        )
     with st.expander("Working headcount over the shift" if payload.get("engine") == "v12" else "Operational pressure used for optimization"):
         st.line_chart(payload["pressure_summary"].set_index("Time"),height=230)
         if payload.get("engine") == "v12":
@@ -917,7 +664,7 @@ def bw_template_management():
 
 
 def render_activity_export(payload):
-    """V12.5–12.7: breaks in BW's activity template; all PUs of the shift in one file."""
+    """V12.5+: breaks in BW's activity template; all PUs of the shift in one file."""
     st.markdown("#### Activity Export")
     ready = st.session_state.get("activity_plans", {}).get((payload["date"], payload["shift_code"]), {})
     plans = {**ready, payload["pu"]: payload}
@@ -985,9 +732,9 @@ def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manua
     """Validate a session-only addition without editing the published roster.
 
     The moderator's actual shift code and email are mandatory so mixed Morning,
-    BW Activity Export and 12-column Lark Base exports remain accurate.
+    plans and the BW Activity Export remain accurate.
     """
-    name = " ".join(str(name or "").split())
+    name = display_name(" ".join(str(name or "").split()))
     email = str(email or "").strip().lower()
     code = canonical_shift(shift_code)
     if not name or any(c in name for c in "\t\r\n"):
@@ -995,7 +742,7 @@ def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manua
     if is_excluded_moderator({"Name": name, "Email": email}):
         raise ValueError("This moderator is permanently excluded from break planning.")
     if not EMAIL_PATTERN.fullmatch(email):
-        raise ValueError("Enter a valid moderator email; it is required for the Activity and Lark Base exports.")
+        raise ValueError("Enter a valid moderator email; it is required for the Activity Export.")
     if code not in set(allowed_codes) or not parse_shift_code(code):
         raise ValueError(f"Select a shift code supported by this shift group: {', '.join(sorted(allowed_codes))}.")
     existing = list(existing_rows) + list(manual_rows)
@@ -1013,7 +760,7 @@ def render_manual_plan_moderators(chosen_date, pu, code, allowed_codes, rows, we
     manual = additions.setdefault(plan_key, [])
     st.markdown("#### Manually add a moderator to this plan")
     st.caption("Session-only: does not modify the published roster or shift schedule. "
-               "Name, email and actual shift hours are needed for the Lark Base and Activity exports.")
+               "Name, email and actual shift hours are needed for the Activity Export.")
     with st.form(f"manual_add_{chosen_date}_{pu}_{code}", clear_on_submit=True):
         name_col, email_col, code_col = st.columns([1.4, 1.7, 1.0])
         with name_col:
@@ -1226,13 +973,7 @@ def break_planner():
                 for selected in selection:
                     selected["Email"] = email_by_identity.get(selected["Identity"], "")
                 payload=compute_breaks(chosen_date,pu,code,selection,rule,neighbor=neighbor)
-                try:
-                    batch_shift = _classify_shift(code)
-                except LarkExportError:
-                    # Custom shifts are still schedulable, but never assigned a
-                    # guessed Morning/Mid/Night Lark category.
-                    batch_shift = canonical_shift(code)
-                payload["batch_id"] = new_batch_id(chosen_date, pu, batch_shift)
+                payload["batch_id"] = new_batch_id(chosen_date, pu, GROUP_NAMES.get(group_code_of(code), canonical_shift(code)))
                 payload["roster_snapshot_id"]=meta.get("snapshot_id", "")
                 payload["wb70_snapshot_id"]=wb70_meta.get("snapshot_id", "")
                 payload["input_fingerprint"]=current_fingerprint
@@ -1267,7 +1008,7 @@ def break_planner():
             st.warning("The published weekly WB70 plan changed. Regenerate before sharing to reflect the current assignments.")
         elif payload.get("input_fingerprint")!=current_fingerprint:
             st.warning("⚠️ The moderator table or break rules changed after this schedule was generated. "
-                       "The old plan is hidden and cannot be copied. Click Generate again to create a plan for the current inputs.")
+                       "The old plan is hidden and cannot be exported. Click Generate again to create a plan for the current inputs.")
         else:display_generated(payload)
 
 
@@ -1280,7 +1021,7 @@ def storage_help():
     except Exception as exc:
         st.error(f"Google Sheets not connected: {exc}")
     st.markdown("### Setup")
-    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Copy for Lark Base**. Upload BW's activity template once a week on **BW Activity Template**; **Activity Export** then gives the filled file.")
+    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Activity Export** for the BW file. Upload BW's activity template once for one or two weeks on **BW Activity Template**.")
     st.info("Security: A shared roster includes employee information. Set `access_password` in [break_planner] or use your organization's restricted Streamlit access. Only share the app with authorized WFM/leadership staff.")
     st.code('''[break_planner]\nspreadsheet_id = "YOUR_SHEET_ID"\naccess_password = "A_STRONG_TEAM_ACCESS_PASSWORD"\n\n[gcp_service_account]\n# Keep your existing JSON credential keys from V10 exactly as before.''',language="toml")
     st.markdown("### Permanent cutoff and PU mapping")

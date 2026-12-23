@@ -20,7 +20,7 @@ import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
-MODULE_VERSION = "12.7"  # app.py refuses to run with mismatched module versions
+MODULE_VERSION = "12.9"  # app.py refuses to run with mismatched module versions
 FLOOR_DATE = date(2026, 11, 4)
 PU_SHEETS = {
     "BD Shifts Live Agents": "Agent",
@@ -64,9 +64,26 @@ def _normalize_name_text(text):
     return " ".join("".join(ch for ch in normalized if not unicodedata.combining(ch)).split())
 
 
+# V12.8 hard rule: these people are always shown under the name on the right,
+# whatever a shift schedule, WB70 file, stored version or manual entry says.
+# Emails are never changed.
+NAME_RULES = {
+    "Volkan Bölük": "Gökçe Bölük",
+    "Şeyma Gül Şen": "Kenan Şen",
+}
+_NAME_RULES = {_normalize_name_text(old): new for old, new in NAME_RULES.items()}
+
+
+def display_name(value):
+    """The name to use everywhere on the site (see NAME_RULES)."""
+    text = str(value or "").strip()
+    return _NAME_RULES.get(_normalize_name_text(text), text)
+
+
 def normalize_name(value):
     # V11.4.9: memoized; called tens of thousands of times per page rerun.
-    return _normalize_name_text(str(value or ""))
+    # V12.8: both spellings of a person in NAME_RULES compare as equal.
+    return _normalize_name_text(display_name(value))
 
 
 def person_identity(record):
@@ -233,7 +250,7 @@ def parse_workbook(file_content):
             for line, values in rows.items():
                 if line < 10:
                     continue
-                name = values.get("D", "").strip()
+                name = display_name(values.get("D", ""))
                 email = values.get("C", "").strip()
                 wd_id = values.get("B", "").strip()
                 iex_id = values.get("A", "").strip()
@@ -467,7 +484,10 @@ def _read_active_snapshot(book, control_title, control_headers,
         padded = cells + [""] * (len(data_headers) - len(cells))
         item = dict(zip(data_headers, padded))
         if str(item.get("snapshot_id")) == active:
-            records.append({key: str(item.get(key, "")) for key in data_headers if key != "snapshot_id"})
+            record = {key: str(item.get(key, "")) for key in data_headers if key != "snapshot_id"}
+            if "name" in record:
+                record["name"] = display_name(record["name"])
+            records.append(record)
     if len(records) != int(version["record_count"]):
         raise RuntimeError(f"Incomplete active {data_title} snapshot: expected {version['record_count']}, got {len(records)}.")
     return records, dict(version)
@@ -527,6 +547,7 @@ def publish_roster(rows, uploader, description="", expected_snapshot=None):
         if not str(r.get("name", "")).strip():
             raise ValueError("Missing moderator name. Fix it in the roster editor before publishing.")
         r=dict(r)
+        r["name"]=display_name(r["name"])
         r["date"]=day.isoformat()
         r["shift_code"]=canonical_shift(r.get("shift_code")) or str(r.get("shift_code", "")).strip().upper()
         r["record_id"]=str(r.get("record_id") or uuid.uuid4())

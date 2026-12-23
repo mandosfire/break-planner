@@ -1,4 +1,26 @@
-# Live Break Planner V12.7 — one lean BW file per shift, Live Oncall shifts handled
+# Live Break Planner V12.9 — Lark Base Export removed
+
+The Lark Base Export section, its copy button and all code behind it are gone. Activity Export (BW), PNGs, heatmap, break
+times CSV, break rules and stored data are unchanged. The plan's internal ID is still used by the site but no longer shown.
+
+Files changed: `app.py`, `test_manual_dark.py`, `test_v12_5.py`; version bump in the rest. Upload **all** files, then **Reboot app**; the
+sidebar must show **V12.9**. Includes everything in V12.7 and V12.8.
+
+---
+
+# Previous release: V12.8 — fixed display names
+
+Hard rule in `roster.py` (`NAME_RULES`): the listed people always appear under their fixed name on every page and in every
+output, whichever name the shift schedule, WB70 file, an already published version or a manual entry contains. Emails never
+change. Both names count as the same person, so WB70 matching and duplicate checks keep working.
+The BW Activity Export matches by email and leaves BW's own name column untouched.
+
+To add a person later, add one line to `NAME_RULES`. Files changed: `roster.py`, `wb70.py`, `app.py`, new `test_v12_8.py`;
+version bump in the rest. Upload **all** files, then **Reboot app**; the sidebar must show **V12.8**. Includes everything in V12.7.
+
+---
+
+# Previous release: V12.7 — one lean BW file per shift, Live Oncall shifts handled
 
 Update on V12.6 (weekly BW template, one-click Activity Export). Break rules and optimizer unchanged.
 

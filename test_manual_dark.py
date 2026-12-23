@@ -16,17 +16,12 @@ from io import BytesIO
 
 script=Path(__file__).with_name('app.py').read_text()
 from planning_core import shift_rule_defaults, resolve_clock, compute_breaks, selected_shift_codes, morning_group_label
-names={'validate_manual_plan_moderator','_classify_shift','_clean_field',
-       '_break_cell','batch_id_from_payload','build_lark_base_export'}
+names={'validate_manual_plan_moderator'}
 nodes=[n for n in ast.parse(script).body if isinstance(n,ast.FunctionDef) and n.name in names]
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'app-pure','exec'),globals())
 
-class LarkExportError(ValueError): pass
 MORNING_SHIFT_CODES=('0730-1630','0800-1700','0900-1800')
-MORNING_CODES=frozenset(MORNING_SHIFT_CODES)
 EMAIL_PATTERN=re.compile(r'^[^\s@\t\r\n]+@[^\s@\t\r\n]+\.[^\s@\t\r\n]+$')
-HEADERS=('Email','Date','PU','Shift','Break 1','Break 2','Break 3','Break 4','Break 5','Batch ID','Status','Shift Code')
-EMOJI_LABELS={'Short':'☕ Short','Meal':'🍽️ Meal','WB20':'💙 Wellness','WB70':'💙 Wellness'}
 
 base=[{'name':'Original Person','email':'original@example.com','shift_code':'0730-1630'}]
 manual=[]
@@ -59,11 +54,7 @@ plan=compute_breaks(DAY,pu,'0730-1630',people,r)
 plan['batch_id']='20261205-AGENT-MORNING-TEST'
 assert {b['ShiftCode'] for b in plan['schedule']}==set(MORNING_SHIFT_CODES)
 assert len(plan['schedule'])==15
-lark,previews=build_lark_base_export(plan)
-assert len(previews)==3 and all(len(line.split('\t'))==12 for line in lark.splitlines())
-assert {r['Shift Code'] for r in previews}==set(MORNING_SHIFT_CODES)
-assert all(r['Status']=='Draft' and r['Shift']=='Morning' for r in previews)
-print('PASS mixed Morning optimization, individual shift codes, Lark 12-column')
+print('PASS mixed Morning optimization, individual shift codes')
 
 from exports import (_schedule_to_v10_dataframe, create_timetable_figure,
                      create_break_overlap_heatmap, _apply_dark_plotly_theme)
