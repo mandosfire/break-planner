@@ -10,7 +10,7 @@ from optimizer import *
 from roster import *
 from exclusions import is_excluded_moderator
 from exports import (generate_timetable_png, generate_dark_timetable_png, generate_heatmap_png,
-                     generate_dark_heatmap_png, generate_wfm_shift_record_csv)
+                     generate_dark_heatmap_png)
 from PIL import Image
 from io import BytesIO
 
@@ -63,8 +63,7 @@ lark,previews=build_lark_base_export(plan)
 assert len(previews)==3 and all(len(line.split('\t'))==12 for line in lark.splitlines())
 assert {r['Shift Code'] for r in previews}==set(MORNING_SHIFT_CODES)
 assert all(r['Status']=='Draft' and r['Shift']=='Morning' for r in previews)
-assert len(generate_wfm_shift_record_csv(plan))>200
-print('PASS mixed Morning optimization, individual shift codes, Lark 12-column + WFM')
+print('PASS mixed Morning optimization, individual shift codes, Lark 12-column')
 
 from exports import (_schedule_to_v10_dataframe, create_timetable_figure,
                      create_break_overlap_heatmap, _apply_dark_plotly_theme)

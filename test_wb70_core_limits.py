@@ -10,7 +10,6 @@ import pandas as pd
 from optimizer import *
 from roster import *
 from exclusions import is_excluded_moderator
-from exports import generate_wfm_shift_record_csv
 
 MORNING_SHIFT_CODES = ("0730-1630", "0800-1700", "0900-1800")
 # V12.0: these functions moved to planning_core.py. This file tests the V11
@@ -98,7 +97,6 @@ for pu, code, fixed in [
         b=next(b for b in payload['schedule'] if b['Resource']=='WB70')
         assert b['Start'].strftime('%H:%M')==fixed
         assert (b['Finish']-b['Start']).total_seconds()==70*60
-    assert b'Moderation Task' in generate_wfm_shift_record_csv(payload), 'WFM export still works'
     print('PASS schedule:',pu,code,fixed or 'WB20')
 
 # A fixed WB70 starting too early / ending after the break deadline must fail,

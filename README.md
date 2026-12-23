@@ -1,4 +1,26 @@
-# Live Break Planner V12.4 — WB70 in the Meal window (non-HLC), new WB70 file checked
+# Live Break Planner V12.5 — Activity Export for BW (replaces the WFM export)
+
+Update on V12.4. Break rules, optimizer, Lark Base TSV and stored data are unchanged.
+
+## Changes
+1. **WFM planned shift record CSV removed** (button, generator, tests).
+2. **Activity Export**: upload the activity template BW generates for the plan's date; the app fills the
+   "Status & Time" cell of every moderator in the plan and returns the same file, same name.
+   - Format: `Short break,16:15-16:30;Meal break,19:00-19:30;Individual growth,20:55-21:15` (WB20 and WB70 = Individual growth).
+   - A new template is needed **for each date** (Roster IDs belong to the date). One upload is reused for all PUs/shifts
+     of that date in the same browser session.
+   - Matching: email, then exact name (reported). People who are missing in the template, on Rest / No Shift, or whose BW shift
+     does not contain their breaks are not written; they are listed on screen.
+   - Only those cells are edited in the raw file; all other parts of the workbook stay byte-identical.
+   - BW rule: a filled cell replaces the person's existing activities for that shift; an empty cell changes nothing.
+
+Files changed: `app.py`, `exports.py`, new **`activity_export.py`**, new `test_v12_5.py`; tests updated; version bump in the rest.
+Upload **all** files, then **Reboot app**; the sidebar must show **V12.5**.
+Not verified here: the actual upload into BW. Try one small shift first.
+
+---
+
+# Previous release: V12.4 — WB70 in the Meal window (non-HLC), new WB70 file checked
 
 Update on V12.3.
 

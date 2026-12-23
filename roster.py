@@ -19,7 +19,7 @@ import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
-MODULE_VERSION = "12.4"  # app.py refuses to run with mismatched module versions
+MODULE_VERSION = "12.5"  # app.py refuses to run with mismatched module versions
 FLOOR_DATE = date(2026, 11, 4)
 PU_SHEETS = {
     "BD Shifts Live Agents": "Agent",

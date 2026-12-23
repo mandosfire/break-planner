@@ -22,7 +22,7 @@ from dataclasses import replace
 from optimizer_v12 import ABS_MIN_INSIDE, Profile, best_pattern, relax_fixed_wb70, solve
 from roster import canonical_shift, normalize_name, parse_shift_code, shift_label
 
-MODULE_VERSION = "12.4"
+MODULE_VERSION = "12.5"
 # V12.3 (17 Dec 2026): HLC default inside time back to 45–105 min (60–90 caused
 # too many breaks at the same time). HLC break windows stay equal to other PUs.
 HLC_INSIDE = (45, 105)
@@ -30,7 +30,7 @@ OTHER_INSIDE = (60, 90)
 
 
 # Morning staff on these alternate schedules are optimized together. Individual
-# shift boundaries and exported WFM working intervals are always preserved.
+# shift boundaries and exported break intervals are always preserved.
 MORNING_SHIFT_CODES = ("0730-1630", "0800-1700", "0900-1800")
 
 
@@ -111,7 +111,7 @@ def compute_breaks_v11(selected_date, pu, code, chosen_rows, rule):
 
     Morning (07:30–16:30, 08:00–17:00, 09:00–18:00) runs one global
     optimization on a shared wall-clock axis. Each person keeps their own
-    9-hour shift, first/last-break bounds and complete WFM shift timeline.
+    9-hour shift, first/last-break bounds and complete shift timeline.
     """
     defaults = shift_rule_defaults(selected_date, code, pu)
     anchor_start = defaults["start"]

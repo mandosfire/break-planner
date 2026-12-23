@@ -2,7 +2,7 @@
 - Upload/edit a common versioned Google Sheets roster; no break-plan calendar or saving.
 - Dates earlier than 2026-11-04 are always excluded.
 - Fixed 3 Short + 1 Meal + 1 WB20/WB70; optional Ticket coverage.
-- Export full-PU imagery, WFM/CSV data, and Lark Base clipboard TSV.
+- Export full-PU imagery, break-times CSV, BW activity template, and Lark Base clipboard TSV.
 """
 from __future__ import annotations
 from collections import Counter, defaultdict
@@ -43,13 +43,18 @@ from planning_core import HLC_INSIDE
 from exports import (
     generate_timetable_png, generate_heatmap_png,
     generate_dark_timetable_png, generate_dark_heatmap_png, generate_csv,
-    generate_wfm_shift_record_csv, name_for,
+    name_for,
 )
 from exclusions import is_excluded_moderator
 import roster as _roster_module
 import optimizer as _optimizer_module
 import optimizer_v12 as _optimizer_v12_module
 import planning_core as _planning_core_module
+try:
+    import activity_export as _activity_module
+    from activity_export import ActivityTemplateError, fill_activity_template
+except ImportError:  # reported clearly by the module-version guard below
+    _activity_module = None
 try:
     import planning_guards as _guards_module
     from planning_guards import (
@@ -60,7 +65,7 @@ except ImportError:  # reported clearly by the module-version guard below
     _guards_module = None
 
 # V11.4.9: one version constant. The page title, sidebar and module guard use it.
-APP_VERSION = "12.4"
+APP_VERSION = "12.5"
 # The Lark Base TSV/clipboard export is embedded here intentionally.
 # It remains functional even when an older lark_base_export.py exists in GitHub.
 # No Lark API calls, no person lookup, and no server-side clipboard.
@@ -313,6 +318,7 @@ _module_versions = {
     "optimizer.py": getattr(_optimizer_module, "MODULE_VERSION", "missing"),
     "optimizer_v12.py": getattr(_optimizer_v12_module, "MODULE_VERSION", "missing"),
     "planning_core.py": getattr(_planning_core_module, "MODULE_VERSION", "missing"),
+    "activity_export.py": getattr(_activity_module, "MODULE_VERSION", "missing") if _activity_module else "missing file",
     "planning_guards.py": getattr(_guards_module, "MODULE_VERSION", "missing") if _guards_module else "missing file",
 }
 _mismatched = {name: ver for name, ver in _module_versions.items() if ver != APP_VERSION}
@@ -809,19 +815,7 @@ def display_generated(payload):
         display=pd.DataFrame([{"Moderator":b["Name"],"Break":b["Resource"],"Start":b["Start"].strftime("%H:%M"),"End":b["Finish"].strftime("%H:%M"),"Ticket":b["TicketModerator"]} for b in sorted(payload["schedule"],key=lambda x:(x["Name"].casefold(),x["Start"]))])
         st.dataframe(display,width="stretch",hide_index=True)
         st.download_button("Download break times CSV",data=generate_csv(payload),file_name=name_for("Break_Times",payload,"csv"),mime="text/csv")
-    st.markdown("#### WFM planned shift record")
-    st.caption("Full planned shift timeline in WFM's CSV layout: Date, Email, Status, Hours, Start_time, and End_time. Other source-system columns are blank.")
-    try:
-        wfm_csv = generate_wfm_shift_record_csv(payload)
-    except ValueError as exc:
-        st.warning(f"WFM export unavailable: {exc}")
-    else:
-        st.download_button(
-            "Download WFM planned shift record (CSV)",
-            data=wfm_csv,
-            file_name=name_for("WFM_Planned_Shift_Record", payload, "csv"),
-            mime="text/csv",
-        )
+    render_activity_export(payload)
     st.markdown("#### Lark Base Export")
     try:
         lark_tsv, lark_rows = build_lark_base_export(payload)
@@ -849,11 +843,45 @@ def display_generated(payload):
 
 
 
+def render_activity_export(payload):
+    """V12.5: fill the BW activity template of the plan's date with this plan's breaks."""
+    day_text = f"{date.fromisoformat(str(payload['date'])):%Y.%m.%d}"
+    st.markdown("#### Activity Export")
+    st.caption(f"Download the empty activity template for {day_text} from BW and upload it here once; it is reused for "
+               "other shifts and PUs of the same date in this session. Only the Status & Time cells of this plan's "
+               "moderators are filled. In BW, a filled cell replaces that person's existing activities for the shift.")
+    uploaded = st.file_uploader(f"BW activity template ({day_text})", type=["xlsx"], key="bw_activity_template")
+    if uploaded is not None:
+        st.session_state["bw_template_file"] = (uploaded.name, uploaded.getvalue())
+    stored = st.session_state.get("bw_template_file")
+    filled = None
+    if stored:
+        try:
+            filled, report = fill_activity_template(stored[1], payload)
+        except ActivityTemplateError as exc:
+            st.error(str(exc))
+        except Exception as exc:
+            st.error(f"The BW template could not be filled: {exc}")
+        else:
+            total = len(report["filled"]) + len(report["problems"])
+            if report["problems"]:
+                st.warning(f"{len(report['problems'])} of {total} moderators could NOT be written to the file. "
+                           "Enter their breaks in BW manually, or correct their shift in BW and download a new template:")
+                st.dataframe(pd.DataFrame(report["problems"]), width="stretch", hide_index=True)
+            else:
+                st.success(f"All {total} moderators are filled in {stored[0]}.")
+            for note in report["notes"]:
+                st.caption(note)
+    st.download_button("Activity Export", data=filled or b"", file_name=stored[0] if stored else "activity_template.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       type="primary", disabled=filled is None, key="activity_export_button")
+
+
 def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manual_rows, allowed_codes):
     """Validate a session-only addition without editing the published roster.
 
     The moderator's actual shift code and email are mandatory so mixed Morning,
-    WFM and 12-column Lark Base exports remain accurate.
+    BW Activity Export and 12-column Lark Base exports remain accurate.
     """
     name = " ".join(str(name or "").split())
     email = str(email or "").strip().lower()
@@ -863,7 +891,7 @@ def validate_manual_plan_moderator(name, email, shift_code, existing_rows, manua
     if is_excluded_moderator({"Name": name, "Email": email}):
         raise ValueError("This moderator is permanently excluded from break planning.")
     if not EMAIL_PATTERN.fullmatch(email):
-        raise ValueError("Enter a valid moderator email; it is required for WFM/Lark Base exports.")
+        raise ValueError("Enter a valid moderator email; it is required for the Activity and Lark Base exports.")
     if code not in set(allowed_codes) or not parse_shift_code(code):
         raise ValueError(f"Select a shift code supported by this shift group: {', '.join(sorted(allowed_codes))}.")
     existing = list(existing_rows) + list(manual_rows)
@@ -881,7 +909,7 @@ def render_manual_plan_moderators(chosen_date, pu, code, allowed_codes, rows, we
     manual = additions.setdefault(plan_key, [])
     st.markdown("#### Manually add a moderator to this plan")
     st.caption("Session-only: does not modify the published roster or shift schedule. "
-               "Name, email and actual shift hours are needed for Lark Base / WFM exports.")
+               "Name, email and actual shift hours are needed for the Lark Base and Activity exports.")
     with st.form(f"manual_add_{chosen_date}_{pu}_{code}", clear_on_submit=True):
         name_col, email_col, code_col = st.columns([1.4, 1.7, 1.0])
         with name_col:
@@ -1144,7 +1172,7 @@ def storage_help():
     except Exception as exc:
         st.error(f"Google Sheets not connected: {exc}")
     st.markdown("### Setup")
-    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Copy for Lark Base**. Full-PU PNG and WFM CSV downloads remain available.")
+    st.markdown("1. Open your existing private Google Sheet, which already uses the Google service-account connection from V10.\n2. Keep the same `[break_planner] spreadsheet_id` and `[gcp_service_account]` secrets. The app uses roster tabs and three new WB70 tabs: `WB70Plan`, `WB70Versions`, and `WB70Control`. The old `Schedules` and `Breaks` tabs are not used or deleted.\n3. Publish the shift roster through **Shift Schedule Management**.\n4. Publish the WB70 workbook through **Weekly WB70 Upload**.\n5. Choose Date + PU + Shift, review the plan, and use **Copy for Lark Base**. Use **Activity Export** to fill the BW activity template of that date.")
     st.info("Security: A shared roster includes employee information. Set `access_password` in [break_planner] or use your organization's restricted Streamlit access. Only share the app with authorized WFM/leadership staff.")
     st.code('''[break_planner]\nspreadsheet_id = "YOUR_SHEET_ID"\naccess_password = "A_STRONG_TEAM_ACCESS_PASSWORD"\n\n[gcp_service_account]\n# Keep your existing JSON credential keys from V10 exactly as before.''',language="toml")
     st.markdown("### Permanent cutoff and PU mapping")
